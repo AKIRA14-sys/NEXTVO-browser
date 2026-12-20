@@ -4,7 +4,7 @@ Independent native Android product-sourcing browser for the NEXTVO ecosystem. Ko
 
 ## Current implementation
 
-- Dark NEXTVO-styled Compose shell with Home, Browser, Library and AI/Settings sections.
+- Dark NEXTVO-styled Compose shell with Home, Browser, Library, device-local Analytics and AI/Settings sections.
 - Standard HTTPS/HTTP WebView browsing, URL/search input, back/forward/reload, loading progress, and supplier shortcuts for Jumia, Konga, Jiji, Temu, AliExpress, 1688 and Alibaba.
 - Page-local extraction using Open Graph metadata, accessible product/price DOM and JSON-LD Product/Offer metadata. It does not bypass site restrictions or fetch protected material.
 - Editable extraction review, confidence/method display, safe image URL validation, offline Room save and local sourcing list.
