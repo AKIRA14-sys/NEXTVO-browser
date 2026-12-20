@@ -31,7 +31,7 @@ private val Ink = Color(0xFF080B12); private val Panel = Color(0xFF121925); priv
 class MainActivity : ComponentActivity() {
     private lateinit var db: BrowserDatabase
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState)
-        db = Room.databaseBuilder(applicationContext, BrowserDatabase::class.java, "nextvo-browser.db").build()
+        db = Room.databaseBuilder(applicationContext, BrowserDatabase::class.java, "nextvo-browser.db").addMigrations(BrowserDatabase.MIGRATION_1_2).build()
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary=Mint, background=Ink, surface=Panel, onPrimary=Ink, onBackground=Color.White, onSurface=Color.White)) { App(db) } }
     }
 }

@@ -9,6 +9,8 @@ Independent native Android product-sourcing browser for the NEXTVO ecosystem. Ko
 - Page-local extraction using Open Graph metadata, accessible product/price DOM and JSON-LD Product/Offer metadata. It does not bypass site restrictions or fetch protected material.
 - Editable extraction review, confidence/method display, safe image URL validation, offline Room save and local sourcing list.
 - Share reviewed draft through Android Sharesheet. Supplier fields and source metadata are carried in the compatible format.
+- Added Room models/DAO for bookmarks, browsing visits, destination-specific delivery quotations, and a duplicate-key-protected transfer queue schema; the explicit v1-to-v2 migration preserves existing product rows.
+- Added a landed-cost calculator that returns an incomplete result when any required charge or the exchange rate is unknown rather than substituting zero.
 - Gradle/Android CI builds and uploads the debug APK artifact.
 
 This is an initial maintainable foundation, not a claim that every capability in the full sourcing workstation specification has been completed. See [Architecture](docs/ARCHITECTURE.md), [Admin integration](docs/ADMIN-INTEGRATION.md), [Security](docs/SECURITY.md) and [known limitations](docs/ROADMAP.md).

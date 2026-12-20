@@ -1,6 +1,8 @@
 package com.nextvo.browser.data
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "products", indices = [Index("sourceUrl", unique = true)])
@@ -26,5 +28,27 @@ data class ProductEntity(
     @Query("SELECT * FROM products WHERE sourceUrl = :url LIMIT 1") suspend fun findByUrl(url: String): ProductEntity?
 }
 
-@Database(entities = [ProductEntity::class], version = 1, exportSchema = true)
-abstract class BrowserDatabase : RoomDatabase() { abstract fun products(): ProductDao }
+@Database(entities = [ProductEntity::class, BookmarkEntity::class, VisitEntity::class, DeliveryQuoteEntity::class, AdminTransferEntity::class], version = 2, exportSchema = true)
+abstract class BrowserDatabase : RoomDatabase() {
+    abstract fun products(): ProductDao
+    abstract fun bookmarks(): BookmarkDao
+    abstract fun visits(): VisitDao
+    abstract fun logistics(): LogisticsDao
+    abstract fun transfers(): TransferDao
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, createdAt INTEGER NOT NULL, pinned INTEGER NOT NULL)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_bookmarks_url ON bookmarks(url)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, visitedAt INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_visits_visitedAt ON visits(visitedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_visits_url ON visits(url)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS delivery_quotes (id TEXT NOT NULL PRIMARY KEY, productId TEXT NOT NULL, stage TEXT NOT NULL, destination TEXT NOT NULL, method TEXT NOT NULL, amount REAL, currency TEXT NOT NULL, estimate TEXT NOT NULL, source TEXT NOT NULL, verified INTEGER NOT NULL, checkedAt INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_delivery_quotes_productId ON delivery_quotes(productId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_delivery_quotes_destination ON delivery_quotes(destination)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS admin_transfers (id TEXT NOT NULL PRIMARY KEY, productId TEXT NOT NULL, idempotencyKey TEXT NOT NULL, state TEXT NOT NULL, createdAt INTEGER NOT NULL, lastError TEXT NOT NULL)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_admin_transfers_idempotencyKey ON admin_transfers(idempotencyKey)")
+            }
+        }
+    }
+}
