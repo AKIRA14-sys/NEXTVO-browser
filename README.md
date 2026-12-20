@@ -1,4 +1,4 @@
-# NEXTVO Product Browser
+# NEXTVO Browser
 
 Independent native Android product-sourcing browser for the NEXTVO ecosystem. Kotlin + Jetpack Compose + WebView, local-first Room product library, and Android Sharesheet handoff using the existing `com.nextvo.product-draft.v1` format.
 
@@ -6,11 +6,13 @@ Independent native Android product-sourcing browser for the NEXTVO ecosystem. Ko
 
 - Dark NEXTVO-styled Compose shell with Home, Browser, Library, device-local Analytics and AI/Settings sections.
 - Standard HTTPS/HTTP WebView browsing, URL/search input, back/forward/reload, loading progress, and supplier shortcuts for Jumia, Konga, Jiji, Temu, AliExpress, 1688 and Alibaba.
-- Page-local extraction using Open Graph metadata, accessible product/price DOM and JSON-LD Product/Offer metadata. It does not bypass site restrictions or fetch protected material.
+- Page-local extraction using JSON-LD Product/Offer, Open Graph, product DOM, price, gallery, video, variant, specification, SKU, brand, availability and seller candidates. `evaluateJavascript` results are decoded as JSON strings (preserving Unicode, escaped quotes and multiline values); low-evidence non-product pages are rejected and missing fields are called out for review.
+- WebView renderer-death recovery, per-tab WebView instances with tab selection/close, background pause/resume, and WebView cleanup on release/activity teardown.
 - Editable extraction review, confidence/method display, safe image URL validation, offline Room save and local sourcing list.
 - Share reviewed draft through Android Sharesheet. Supplier fields and source metadata are carried in the compatible format.
 - Added Room models/DAO for bookmarks, browsing visits, destination-specific delivery quotations, and a duplicate-key-protected transfer queue schema; bookmarks and recent browsing history are accessible from Home, and manual delivery quotations can be recorded per destination/stage during review. The explicit v1-to-v2 migration preserves existing product rows.
 - Added a landed-cost calculator that returns an incomplete result when any required charge or the exchange rate is unknown rather than substituting zero.
+- Original cyan/navy sourcing-browser app icon with legacy density assets plus adaptive/round launcher resources; app label is NEXTVO Browser and application ID remains `com.nextvo.browser`.
 - Gradle/Android CI builds and uploads the debug APK artifact.
 
 This is an initial maintainable foundation, not a claim that every capability in the full sourcing workstation specification has been completed. See [Architecture](docs/ARCHITECTURE.md), [Admin integration](docs/ADMIN-INTEGRATION.md), [Security](docs/SECURITY.md) and [known limitations](docs/ROADMAP.md).
@@ -43,7 +45,9 @@ Supplier shortcuts open the actual public sites. Extraction only reads data avai
 
 ## Tests and troubleshooting
 
-`ProductExtractorTest` covers URL validation, extracted metadata, and unknown-field behavior. CI additionally runs Android lint and compilation. This checkout environment may not have Java/Android SDK; CI provisions these. WebView site compatibility depends on the supplier website and device WebView version. If a site fails, update Android System WebView and retry.
+Android unit tests cover extraction field parsing, Unicode/evaluation-result decoding, URL/media filtering, Admin envelope validation/expiry/ID generation/share contract, and incomplete landed costs. CI runs these tests, Android lint, Kotlin compilation, debug APK assembly and artifact upload. The Admin repository's existing handoff and share-receive route tests were also run: 7 passed. A representative v1 payload matching the Android serializer was accepted by the actual Admin validator. No Admin code was modified.
+
+Real device installation, WebView renderer stress testing, and choosing an installed NEXTVO Admin PWA from Android Sharesheet were not possible in this environment. CI success is not a substitute for those device checks. WebView compatibility depends on each supplier and Android System WebView version; if a site fails, update WebView and retry.
 
 ## NEXTVO Admin
 

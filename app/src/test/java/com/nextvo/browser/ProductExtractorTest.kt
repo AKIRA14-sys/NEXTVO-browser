@@ -7,6 +7,17 @@ import org.junit.Test
 class ProductExtractorTest {
     @Test fun rejectsNonHttpAndInvalidUrls() { assertFalse(ProductExtractor.validHttpUrl("javascript:alert(1)")); assertFalse(ProductExtractor.validHttpUrl("not-a-url")) }
     @Test fun acceptsHttpUrls() { assertTrue(ProductExtractor.validHttpUrl("https://shop.example/item")); assertTrue(ProductExtractor.validHttpUrl("http://localhost/item")) }
-    @Test fun extractsOnlyKnownValuesAndTracksMethod() { val p=ProductExtractor.fromPage("https://shop.example/p", "Wireless buds", """{"price":"1200","currency":"NGN","image":"https://shop.example/i.jpg"}""")!!; assertEquals("Wireless buds",p.name); assertEquals("1200",p.price); assertEquals("NGN",p.currency); assertEquals(75,p.confidence); assertEquals("Page metadata",p.extractionMethod) }
-    @Test fun missingInformationStaysMissing() { val p=ProductExtractor.fromPage("https://shop.example/p", "An item", "{}")!!; assertEquals("",p.price); assertEquals("",p.imageUrl); assertTrue(p.confidence<75) }
+    @Test fun extractsAvailableStructuredFieldsAndKeepsUnicode() {
+        val raw="""{"productCandidate":true,"jsonLd":true,"name":"Café \"Orbit\" 🎧","description":"first line\nsecond\\line","price":"1200","originalPrice":"1500","currency":"NGN","image":"https://shop.example/i.jpg","images":["https://shop.example/i.jpg","https://shop.example/alt.jpg"],"videos":["https://shop.example/demo.mp4"],"brand":"Acme","sku":"SKU-4","category":"Audio","availability":"InStock","seller":"Seller","features":["ANC"],"specifications":{"Color":"blue"},"variants":[{"name":"Color","values":["Blue","Black"]}]}"""
+        val p=ProductExtractor.extract("https://shop.example/p","fallback",raw)!!
+        assertEquals("Café \"Orbit\" 🎧",p.name);assertEquals("first line\nsecond\\line",p.description);assertEquals("1500",p.originalPrice);assertEquals("NGN",p.currency)
+        assertEquals(2,p.images.size);assertEquals(1,p.videos.size);assertEquals("SKU-4",p.sku);assertEquals("blue",p.specifications["Color"]);assertEquals("Color",p.variants.single().optString("name"))
+    }
+    @Test fun missingValuesStayUnknownAndNonProductPagesAreNotMisidentified() {
+        val p=ProductExtractor.extract("https://shop.example/p","Real title","""{"productCandidate":true}""")!!
+        assertEquals("Real title",p.name);assertEquals("",p.price);assertEquals("",p.image);assertTrue("price" in p.warnings)
+        assertNull(ProductExtractor.extract("https://shop.example/","Generic landing page","{}"))
+    }
+    @Test fun decodesWebViewEvaluationJsonStringWithoutLosingUnicodeOrEscapes() { val raw="\"{\\\"productCandidate\\\":true,\\\"name\\\":\\\"Caf\\\\u00e9 \\uD83C\\uDFA7\\\",\\\"description\\\":\\\"line1\\\\nline2\\\\\\\\tail\\\"}\"";val decoded=ProductExtractor.decodeEvaluationResult(raw)!!;val product=ProductExtractor.extract("https://shop.example/p","",decoded)!!;assertEquals("Café 🎧",product.name);assertEquals("line1\nline2\\tail",product.description) }
+    @Test fun invalidMediaUrlsAreRemoved() { val p=ProductExtractor.extract("https://shop.example/p","Item","""{"productCandidate":true,"name":"Item","images":["javascript:alert(1)","https://cdn.example/a.jpg"]}""")!!;assertEquals(listOf("https://cdn.example/a.jpg"),p.images) }
 }

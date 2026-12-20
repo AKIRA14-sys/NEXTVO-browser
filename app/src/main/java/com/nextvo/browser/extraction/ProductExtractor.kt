@@ -2,22 +2,83 @@ package com.nextvo.browser.extraction
 
 import android.net.Uri
 import com.nextvo.browser.data.ProductEntity
+import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.util.UUID
 
-/** Parses data exposed by the user's currently loaded page. Never fetches or circumvents protected content. */
+/** Extracts only data exposed by the page in the user's current WebView session. */
+data class ExtractedProduct(
+    val name: String,
+    val description: String = "",
+    val image: String = "",
+    val images: List<String> = emptyList(),
+    val videos: List<String> = emptyList(),
+    val price: String = "",
+    val originalPrice: String = "",
+    val currency: String = "",
+    val brand: String = "",
+    val sku: String = "",
+    val category: String = "",
+    val availability: String = "",
+    val seller: String = "",
+    val features: List<String> = emptyList(),
+    val specifications: Map<String, String> = emptyMap(),
+    val variants: List<JSONObject> = emptyList(),
+    val method: String = "Page metadata",
+    val confidence: Int = 35,
+    val warnings: List<String> = emptyList()
+)
+
 object ProductExtractor {
-    fun validHttpUrl(raw: String): Boolean = runCatching { val u = Uri.parse(raw); (u.scheme == "https" || u.scheme == "http") && !u.host.isNullOrBlank() }.getOrDefault(false)
-    fun fromPage(url: String, title: String, metadata: String): ProductEntity? {
+    fun decodeEvaluationResult(raw: String): String? = runCatching { when(val value=JSONTokener(raw).nextValue()){is String->value;is JSONObject->value.toString();else->null} }.getOrNull()
+    fun validHttpUrl(raw: String): Boolean = runCatching {
+        val u = Uri.parse(raw); (u.scheme.equals("https", true) || u.scheme.equals("http", true)) && !u.host.isNullOrBlank() && u.userInfo.isNullOrEmpty()
+    }.getOrDefault(false)
+
+    /** `pageData` is decoded JSON text returned by JSONTokener from evaluateJavascript. */
+    fun extract(url: String, pageTitle: String, pageData: String): ExtractedProduct? {
         if (!validHttpUrl(url)) return null
-        val obj = runCatching { JSONObject(metadata) }.getOrNull() ?: JSONObject()
-        val name = obj.optString("name").takeIf { it.isNotBlank() } ?: title.trim()
+        val root = runCatching { JSONObject(pageData) }.getOrNull() ?: return null
+        if (!root.optBoolean("productCandidate") && !root.optBoolean("jsonLd")) return null
+        val name = first(root, "name", "title").ifBlank { pageTitle.trim() }
         if (name.isBlank()) return null
-        val price = obj.optString("price").takeIf { it.isNotBlank() } ?: ""
-        val currency = obj.optString("currency").takeIf { it.isNotBlank() } ?: ""
-        val image = obj.optString("image").takeIf { validHttpUrl(it) } ?: ""
-        val description = obj.optString("description", "")
-        val method = if (obj.optBoolean("jsonLd")) "JSON-LD / structured metadata" else "Page metadata"
-        return ProductEntity(UUID.randomUUID().toString(), name, description, image, url, Uri.parse(url).host.orEmpty(), price, currency, method, if (price.isNotEmpty() && image.isNotEmpty()) 75 else 45)
+        val images = strings(root.opt("images")) + listOf(first(root, "image")).filter(String::isNotBlank)
+        val validImages = images.mapNotNull(::safeMediaUrl).distinct()
+        val videos = strings(root.opt("videos")).mapNotNull(::safeMediaUrl).distinct()
+        val specs = root.optJSONObject("specifications")?.let { obj -> obj.keys().asSequence().mapNotNull { key -> obj.optString(key).takeIf(String::isNotBlank)?.let { key to it } }.toMap() }.orEmpty()
+        val features = strings(root.opt("features")).distinct()
+        val variants = root.optJSONArray("variants")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty()
+        val sourceMethod = first(root, "method").ifBlank { if (root.optBoolean("jsonLd")) "JSON-LD Product" else "Open Graph / accessible page metadata" }
+        val price = first(root, "price")
+        val currency = first(root, "currency").uppercase()
+        val warnings = buildList {
+            if (price.isBlank()) add("Price not found")
+            if (validImages.isEmpty()) add("Product image not found")
+            if (first(root, "description").isBlank()) add("Description not found")
+            if (first(root, "sku").isBlank()) add("SKU not found")
+        }
+        val quality = 35 + (if (root.optBoolean("jsonLd")) 30 else 0) + (if (price.isNotBlank()) 10 else 0) + (if (validImages.isNotEmpty()) 10 else 0) + (if (first(root,"description").isNotBlank()) 10 else 0)
+        return ExtractedProduct(name=name.take(300), description=first(root,"description").take(4000), image=validImages.firstOrNull().orEmpty(), images=validImages.take(16), videos=videos.take(8), price=price.take(100), originalPrice=first(root,"originalPrice").take(100), currency=currency.take(12), brand=first(root,"brand").take(150), sku=first(root,"sku").take(150), category=first(root,"category").take(150), availability=first(root,"availability").take(100), seller=first(root,"seller").take(150), features=features.take(40), specifications=specs, variants=variants.take(40), method=sourceMethod, confidence=quality.coerceAtMost(95), warnings=warnings)
     }
+
+    fun toEntity(url: String, product: ExtractedProduct): ProductEntity = ProductEntity(
+        id=UUID.randomUUID().toString(), name=product.name, description=product.description, imageUrl=product.image,
+        sourceUrl=url, supplier=product.seller.ifBlank { Uri.parse(url).host.orEmpty() }, price=product.price, currency=product.currency,
+        extractionMethod=product.method, confidence=product.confidence, originalPrice=product.originalPrice, sku=product.sku,
+        brand=product.brand, availability=product.availability, seller=product.seller, category=product.category,
+        galleryImagesJson=JSONArray(product.images).toString(), videosJson=JSONArray(product.videos).toString(),
+        featuresJson=JSONArray(product.features).toString(), specificationsJson=JSONObject(product.specifications).toString(),
+        variantsJson=JSONArray(product.variants).toString()
+    )
+
+    /** Compatibility convenience for simple callers; malformed or title-less pages fail visibly. */
+    fun fromPage(url: String, title: String, metadata: String): ProductEntity? = extract(url,title,metadata)?.let { toEntity(url,it) }
+
+    private fun first(obj: JSONObject, vararg names: String): String = names.firstNotNullOfOrNull { key ->
+        val raw=obj.opt(key)
+        when(raw){ is String -> raw.trim().takeIf(String::isNotEmpty); is Number -> raw.toString(); is JSONObject -> raw.optString("name").takeIf(String::isNotBlank); is JSONArray -> raw.opt(0)?.toString()?.takeIf(String::isNotBlank); else -> null }
+    }.orEmpty()
+    private fun strings(value: Any?): List<String> = when(value){ is JSONArray -> (0 until value.length()).mapNotNull { i -> when(val v=value.opt(i)){ is String->v.trim().takeIf(String::isNotEmpty); is JSONObject->v.optString("contentUrl").ifBlank{v.optString("url")}.takeIf(String::isNotBlank); else->null } }; is String->listOf(value.trim()).filter(String::isNotEmpty); else->emptyList() }
+    private fun safeMediaUrl(raw:String):String? = raw.takeIf(::validHttpUrl)
 }
