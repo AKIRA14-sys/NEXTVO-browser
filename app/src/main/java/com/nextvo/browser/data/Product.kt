@@ -18,7 +18,18 @@ data class ProductEntity(
     val extractionMethod: String = "",
     val confidence: Int = 0,
     val extractedAt: Long = System.currentTimeMillis(),
-    val notes: String = ""
+    val notes: String = "",
+    @ColumnInfo(defaultValue = "''") val originalPrice: String = "",
+    @ColumnInfo(defaultValue = "''") val sku: String = "",
+    @ColumnInfo(defaultValue = "''") val brand: String = "",
+    @ColumnInfo(defaultValue = "''") val availability: String = "",
+    @ColumnInfo(defaultValue = "''") val seller: String = "",
+    @ColumnInfo(defaultValue = "''") val category: String = "",
+    @ColumnInfo(defaultValue = "'[]'") val galleryImagesJson: String = "[]",
+    @ColumnInfo(defaultValue = "'[]'") val videosJson: String = "[]",
+    @ColumnInfo(defaultValue = "'[]'") val featuresJson: String = "[]",
+    @ColumnInfo(defaultValue = "'{}'") val specificationsJson: String = "{}",
+    @ColumnInfo(defaultValue = "'[]'") val variantsJson: String = "[]"
 )
 
 @Dao interface ProductDao {
@@ -28,7 +39,7 @@ data class ProductEntity(
     @Query("SELECT * FROM products WHERE sourceUrl = :url LIMIT 1") suspend fun findByUrl(url: String): ProductEntity?
 }
 
-@Database(entities = [ProductEntity::class, BookmarkEntity::class, VisitEntity::class, DeliveryQuoteEntity::class, AdminTransferEntity::class], version = 2, exportSchema = true)
+@Database(entities = [ProductEntity::class, BookmarkEntity::class, VisitEntity::class, DeliveryQuoteEntity::class, AdminTransferEntity::class], version = 3, exportSchema = true)
 abstract class BrowserDatabase : RoomDatabase() {
     abstract fun products(): ProductDao
     abstract fun bookmarks(): BookmarkDao
@@ -48,6 +59,21 @@ abstract class BrowserDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_delivery_quotes_destination ON delivery_quotes(destination)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS admin_transfers (id TEXT NOT NULL PRIMARY KEY, productId TEXT NOT NULL, idempotencyKey TEXT NOT NULL, state TEXT NOT NULL, createdAt INTEGER NOT NULL, lastError TEXT NOT NULL)")
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_admin_transfers_idempotencyKey ON admin_transfers(idempotencyKey)")
+            }
+        }
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN originalPrice TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN sku TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN brand TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN availability TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN seller TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN galleryImagesJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE products ADD COLUMN videosJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE products ADD COLUMN featuresJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE products ADD COLUMN specificationsJson TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE products ADD COLUMN variantsJson TEXT NOT NULL DEFAULT '[]'")
             }
         }
     }
