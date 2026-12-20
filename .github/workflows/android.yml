@@ -55,7 +55,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ "${{ steps.checks.outcome }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
+          if [[ "${{ steps.checks.conclusion }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
             echo "Unit tests/lint or APK build did not pass. See diagnostics above."
             exit 1
           fi
