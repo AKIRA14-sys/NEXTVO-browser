@@ -29,7 +29,17 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Run unit tests and lint
-        run: gradle testDebugUnitTest lintDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest lintDebug --stacktrace 2>&1 | tee gradle-check.log
+      - name: Surface build diagnostics
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f gradle-check.log ]]; then
+            grep -E '(^e: | error:|^FAILURE:|What went wrong:|Execution failed for task|Unresolved reference|Could not resolve)' gradle-check.log | tail -35 | while IFS= read -r line; do echo "::error::$line"; done || true
+          fi
       - name: Build debug APK
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
