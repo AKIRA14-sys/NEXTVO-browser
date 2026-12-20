@@ -29,6 +29,8 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Run unit tests and lint
+        id: checks
+        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
@@ -38,9 +40,10 @@ jobs:
         shell: bash
         run: |
           if [[ -f gradle-check.log ]]; then
-            grep -E '(^e: | error:|^FAILURE:|What went wrong:|Execution failed for task|Unresolved reference|Could not resolve)' gradle-check.log | tail -35 | while IFS= read -r line; do echo "::error::$line"; done || true
+            grep -E '(^e: | error:|^FAILURE:|What went wrong:|Execution failed for task|Unresolved reference|Could not resolve|Could not find|No matching|daemon has terminated)' gradle-check.log | tail -35 | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
       - name: Build debug APK
+        id: build_apk
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
@@ -48,3 +51,11 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Report validation status
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.checks.outcome }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
+            echo "Unit tests/lint or APK build did not pass. See diagnostics above."
+            exit 1
+          fi
