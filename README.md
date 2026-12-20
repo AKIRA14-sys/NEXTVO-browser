@@ -45,7 +45,7 @@ Supplier shortcuts open the actual public sites. Extraction only reads data avai
 
 ## Tests and troubleshooting
 
-Android unit tests cover extraction field parsing, Unicode/evaluation-result decoding, URL/media filtering, Admin envelope validation/expiry/ID generation/share contract, and incomplete landed costs. CI runs these tests, Android lint, Kotlin compilation, debug APK assembly and artifact upload. The Admin repository's existing handoff and share-receive route tests were also run: 7 passed. A representative v1 payload matching the Android serializer was accepted by the actual Admin validator. No Admin code was modified.
+Android unit tests cover extraction field parsing, Unicode/evaluation-result decoding, URL/media filtering, Admin envelope validation/expiry/ID generation/share contract, and incomplete landed costs. CI runs these tests, Android lint, Kotlin compilation, debug APK assembly, and an API 35 x86_64 Android emulator smoke test that launches the actual activity; the APK is uploaded as an artifact. The Admin repository's existing handoff and share-receive route tests were also run: 7 passed. A representative v1 payload matching the Android serializer was accepted by the actual Admin validator. No Admin code was modified.
 
 Real device installation, WebView renderer stress testing, and choosing an installed NEXTVO Admin PWA from Android Sharesheet were not possible in this environment. CI success is not a substitute for those device checks. WebView compatibility depends on each supplier and Android System WebView version; if a site fails, update WebView and retry.
 

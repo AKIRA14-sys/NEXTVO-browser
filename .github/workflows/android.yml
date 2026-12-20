@@ -24,7 +24,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -45,6 +45,18 @@ jobs:
       - name: Build debug APK
         id: build_apk
         run: gradle assembleDebug
+      - name: Run Android emulator smoke test
+        id: emulator_test
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          disable-animations: true
+          script: gradle connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: nextvo-product-browser-debug-apk
@@ -55,7 +67,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ "${{ steps.checks.conclusion }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
-            echo "Unit tests/lint or APK build did not pass. See diagnostics above."
+          if [[ "${{ steps.checks.outcome }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" || "${{ steps.emulator_test.outcome }}" != "success" ]]; then
+            echo "Unit tests/lint, APK build, or emulator smoke test did not pass. See diagnostics above."
             exit 1
           fi
