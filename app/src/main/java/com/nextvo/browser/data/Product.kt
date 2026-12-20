@@ -29,7 +29,9 @@ data class ProductEntity(
     @ColumnInfo(defaultValue = "'[]'") val videosJson: String = "[]",
     @ColumnInfo(defaultValue = "'[]'") val featuresJson: String = "[]",
     @ColumnInfo(defaultValue = "'{}'") val specificationsJson: String = "{}",
-    @ColumnInfo(defaultValue = "'[]'") val variantsJson: String = "[]"
+    @ColumnInfo(defaultValue = "'[]'") val variantsJson: String = "[]",
+    @ColumnInfo(defaultValue = "''") val rating: String = "",
+    @ColumnInfo(defaultValue = "''") val reviewCount: String = ""
 )
 
 @Dao interface ProductDao {
@@ -39,7 +41,7 @@ data class ProductEntity(
     @Query("SELECT * FROM products WHERE sourceUrl = :url LIMIT 1") suspend fun findByUrl(url: String): ProductEntity?
 }
 
-@Database(entities = [ProductEntity::class, BookmarkEntity::class, VisitEntity::class, DeliveryQuoteEntity::class, AdminTransferEntity::class], version = 3, exportSchema = true)
+@Database(entities = [ProductEntity::class, BookmarkEntity::class, VisitEntity::class, DeliveryQuoteEntity::class, AdminTransferEntity::class], version = 4, exportSchema = true)
 abstract class BrowserDatabase : RoomDatabase() {
     abstract fun products(): ProductDao
     abstract fun bookmarks(): BookmarkDao
@@ -59,6 +61,12 @@ abstract class BrowserDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_delivery_quotes_destination ON delivery_quotes(destination)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS admin_transfers (id TEXT NOT NULL PRIMARY KEY, productId TEXT NOT NULL, idempotencyKey TEXT NOT NULL, state TEXT NOT NULL, createdAt INTEGER NOT NULL, lastError TEXT NOT NULL)")
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_admin_transfers_idempotencyKey ON admin_transfers(idempotencyKey)")
+            }
+        }
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN rating TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN reviewCount TEXT NOT NULL DEFAULT ''")
             }
         }
         val MIGRATION_2_3 = object : Migration(2, 3) {
