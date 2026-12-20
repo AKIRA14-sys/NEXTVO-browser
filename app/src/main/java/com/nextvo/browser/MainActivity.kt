@@ -32,6 +32,7 @@ import com.nextvo.browser.admin.HandoffDraftBuilder
 import com.nextvo.browser.admin.AndroidShareContract
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.UUID
 
 private val Ink = Color(0xFF080B12); private val Panel = Color(0xFF121925); private val Mint = Color(0xFF52F2C2); private val Muted = Color(0xFF9AA8B8)
 private class BrowserTabState(val id:Int, initialUrl:String){var url by mutableStateOf(initialUrl);var view by mutableStateOf<WebView?>(null)}
@@ -105,14 +106,169 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    if(tabPicker) AlertDialog(onDismissRequest={tabPicker=false},containerColor=Panel,title={Text("Browser tabs")},text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState())){tabs.toList().forEach{tab->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){TextButton(onClick={selectedTabId=tab.id;url=tab.url;web=tab.view;webGeneration++;tabPicker=false}){Text(tab.url,color=if(tab.id==selectedTabId)Mint else Color.White,maxLines=1)};TextButton(onClick={tab.view?.let{v->runCatching{v.stopLoading();(v.parent as? android.view.ViewGroup)?.removeView(v);v.destroy()};tab.view=null};tabs.remove(tab);if(tabs.isEmpty())tabs.add(BrowserTabState(nextTabId++,"https://www.google.com"));if(selectedTabId==tab.id){val replacement=tabs.first();selectedTabId=replacement.id;url=replacement.url;web=replacement.view;webGeneration++}}){Text("×",color=Muted)}}}},confirmButton={TextButton(onClick={tabPicker=false}){Text("DONE",color=Mint)}})
+    if (tabPicker) {
+        AlertDialog(
+            onDismissRequest = { tabPicker = false },
+            containerColor = Panel,
+            title = { Text("Browser tabs") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    tabs.toList().forEach { tab ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                selectedTabId = tab.id
+                                url = tab.url
+                                web = tab.view
+                                webGeneration++
+                                tabPicker = false
+                            }) {
+                                Text(tab.url, color = if (tab.id == selectedTabId) Mint else Color.White, maxLines = 1)
+                            }
+                            TextButton(onClick = {
+                                tab.view?.let { view ->
+                                    runCatching {
+                                        view.stopLoading()
+                                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                        view.destroy()
+                                    }
+                                    tab.view = null
+                                }
+                                tabs.remove(tab)
+                                if (tabs.isEmpty()) tabs.add(BrowserTabState(nextTabId++, "https://www.google.com"))
+                                if (selectedTabId == tab.id) {
+                                    val replacement = tabs.first()
+                                    selectedTabId = replacement.id
+                                    url = replacement.url
+                                    web = replacement.view
+                                    webGeneration++
+                                }
+                            }) { Text("×", color = Muted) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { tabPicker = false }) { Text("DONE", color = Mint) } }
+        )
+    }
     if(message.isNotBlank()) AlertDialog(onDismissRequest={message=""},confirmButton={TextButton(onClick={message=""}){Text("OK",color=Mint)}},title={Text("Notice")},text={Text(message)})
-    product?.let { p -> ProductReview(p,onDismiss={product=null},onSave={edited->lifecycleScopeSafe(context){db.products().save(edited);message="Saved offline in your sourcing library.";product=null}},onShare={edited->val handoff=HandoffDraftBuilder.build(edited);val payload=AndroidShareContract.fromValidatedDraft(handoff,edited.name);if(payload==null){message=handoff.error?:"Product draft validation failed."}else{runCatching{context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(payload.mimeType).putExtra(Intent.EXTRA_TEXT,payload.text).putExtra(Intent.EXTRA_SUBJECT,payload.subject),"Share product draft"))}.onSuccess{message="Android sharing opened. Import is not confirmed until NEXTVO Admin validates the draft."+handoff.warnings.joinToString(prefix=if(handoff.warnings.isEmpty())"" else " Note: ",separator=" ")}.onFailure{message="Could not open Android sharing: ${it.message?:"no compatible share app"}"}}},onQuote={edited,destination,amount,quoteCurrency,stage->lifecycleScopeSafe(context){db.products().save(edited);db.logistics().add(DeliveryQuoteEntity(java.util.UUID.randomUUID().toString(),edited.id,stage,destination,amount=amount,currency=quoteCurrency,source="Manual user entry",verified=false));message="Delivery quotation saved for $destination. Verify it with the supplier."}}) }
+    product?.let { current ->
+        ProductReview(
+            initial = current,
+            onDismiss = { product = null },
+            onSave = { edited ->
+                lifecycleScopeSafe(context) {
+                    db.products().save(edited)
+                    message = "Saved offline in your sourcing library."
+                    product = null
+                }
+            },
+            onShare = { edited ->
+                val handoff = HandoffDraftBuilder.build(edited)
+                val payload = AndroidShareContract.fromValidatedDraft(handoff, edited.name)
+                if (payload == null) {
+                    message = handoff.error ?: "Product draft validation failed."
+                } else {
+                    runCatching {
+                        val send = Intent(Intent.ACTION_SEND)
+                            .setType(payload.mimeType)
+                            .putExtra(Intent.EXTRA_TEXT, payload.text)
+                            .putExtra(Intent.EXTRA_SUBJECT, payload.subject)
+                        context.startActivity(Intent.createChooser(send, "Share product draft"))
+                    }.onSuccess {
+                        message = "Android sharing opened. Import is not confirmed until NEXTVO Admin validates the draft." +
+                            handoff.warnings.joinToString(prefix = if (handoff.warnings.isEmpty()) "" else " Note: ", separator = " ")
+                    }.onFailure { error ->
+                        message = "Could not open Android sharing: ${error.message ?: "no compatible share app"}"
+                    }
+                }
+            },
+            onQuote = { edited, destination, amount, quoteCurrency, stage ->
+                lifecycleScopeSafe(context) {
+                    db.products().save(edited)
+                    db.logistics().add(DeliveryQuoteEntity(UUID.randomUUID().toString(), edited.id, stage, destination, amount=amount, currency=quoteCurrency, source="Manual user entry", verified=false))
+                    message = "Delivery quotation saved for $destination. Verify it with the supplier."
+                }
+            }
+        )
+    }
 }
 
-@Composable private fun ProductReview(initial:ProductEntity,onDismiss:()->Unit,onSave:(ProductEntity)->Unit,onShare:(ProductEntity)->Unit,onQuote:(ProductEntity,String,Double?,String,String)->Unit){ var name by remember(initial.id){mutableStateOf(initial.name)};var description by remember(initial.id){mutableStateOf(initial.description)};var price by remember(initial.id){mutableStateOf(initial.price)};var currency by remember(initial.id){mutableStateOf(initial.currency)};var quoteOpen by remember{mutableStateOf(false)};var destination by remember{mutableStateOf("")};var fee by remember{mutableStateOf("")};var feeCurrency by remember{mutableStateOf("NGN")};var stage by remember{mutableStateOf("Supplier to NEXTVO")};val missing=buildList{if(initial.price.isBlank())add("price");if(initial.imageUrl.isBlank())add("main image");if(initial.description.isBlank())add("description");if(initial.brand.isBlank())add("brand");if(initial.sku.isBlank())add("SKU")}
-    AlertDialog(onDismissRequest=onDismiss,containerColor=Panel,title={Text("Review extraction",fontWeight=FontWeight.Bold)},text={Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("${initial.confidence}% confidence · ${initial.extractionMethod}",color=Mint,fontSize=12.sp);Text("SOURCE · ${initial.sourceUrl}",color=Muted,fontSize=10.sp);if(missing.isNotEmpty())Text("Not found on this page: ${missing.joinToString()}. Add verified values manually.",color=Color(0xFFFFC56B),fontSize=12.sp);EditField("Product name",name){name=it};EditField("Description",description){description=it};Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){EditField("Price",price,Modifier.weight(1f)){price=it};EditField("Currency",currency,Modifier.weight(1f)){currency=it}};Text("Unknown fields remain blank. Verify supplier claims before transferring.",color=Muted,fontSize=12.sp)}},confirmButton={Row{TextButton(onClick={quoteOpen=true}){Text("DELIVERY",color=Mint)};TextButton(onClick={onShare(initial.copy(name=name,description=description,price=price,currency=currency))}){Text("SHARE",color=Mint)};TextButton(onClick={onSave(initial.copy(name=name,description=description,price=price,currency=currency))}){Text("SAVE",color=Mint)}}},dismissButton={TextButton(onClick=onDismiss){Text("CLOSE",color=Muted)}})
-    if(quoteOpen) AlertDialog(onDismissRequest={quoteOpen=false},containerColor=Panel,title={Text("Record a delivery quote")},text={Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){Text("Keep each destination and delivery stage separate. Unknown fee stays blank.",color=Muted,fontSize=12.sp);EditField("Destination (city/state/country)",destination){destination=it};EditField("Fee (optional)",fee){fee=it};EditField("Currency",feeCurrency){feeCurrency=it};EditField("Stage",stage){stage=it}}},confirmButton={TextButton(onClick={if(destination.isNotBlank()){onQuote(initial.copy(name=name,description=description,price=price,currency=currency),destination,fee.toDoubleOrNull()?.takeIf{it>=0},feeCurrency,stage);quoteOpen=false}}){Text("SAVE QUOTE",color=Mint)}},dismissButton={TextButton(onClick={quoteOpen=false}){Text("CANCEL",color=Muted)}})
+@Composable
+private fun ProductReview(
+    initial: ProductEntity,
+    onDismiss: () -> Unit,
+    onSave: (ProductEntity) -> Unit,
+    onShare: (ProductEntity) -> Unit,
+    onQuote: (ProductEntity, String, Double?, String, String) -> Unit
+) {
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var description by remember(initial.id) { mutableStateOf(initial.description) }
+    var price by remember(initial.id) { mutableStateOf(initial.price) }
+    var currency by remember(initial.id) { mutableStateOf(initial.currency) }
+    var quoteOpen by remember { mutableStateOf(false) }
+    var destination by remember { mutableStateOf("") }
+    var fee by remember { mutableStateOf("") }
+    var feeCurrency by remember { mutableStateOf("NGN") }
+    var stage by remember { mutableStateOf("Supplier to NEXTVO") }
+    val missing = buildList {
+        if (initial.price.isBlank()) add("price")
+        if (initial.imageUrl.isBlank()) add("main image")
+        if (initial.description.isBlank()) add("description")
+        if (initial.brand.isBlank()) add("brand")
+        if (initial.sku.isBlank()) add("SKU")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = { Text("Review extraction", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${initial.confidence}% confidence · ${initial.extractionMethod}", color = Mint, fontSize = 12.sp)
+                Text("SOURCE · ${initial.sourceUrl}", color = Muted, fontSize = 10.sp)
+                if (missing.isNotEmpty()) Text("Not found on this page: ${missing.joinToString()}. Add verified values manually.", color = Color(0xFFFFC56B), fontSize = 12.sp)
+                EditField("Product name", name) { name = it }
+                EditField("Description", description) { description = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditField("Price", price, Modifier.weight(1f)) { price = it }
+                    EditField("Currency", currency, Modifier.weight(1f)) { currency = it }
+                }
+                Text("Unknown fields remain blank. Verify supplier claims before transferring.", color = Muted, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = { quoteOpen = true }) { Text("DELIVERY", color = Mint) }
+                TextButton(onClick = { onShare(initial.copy(name=name, description=description, price=price, currency=currency)) }) { Text("SHARE", color = Mint) }
+                TextButton(onClick = { onSave(initial.copy(name=name, description=description, price=price, currency=currency)) }) { Text("SAVE", color = Mint) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("CLOSE", color = Muted) } }
+    )
+    if (quoteOpen) {
+        AlertDialog(
+            onDismissRequest = { quoteOpen = false },
+            containerColor = Panel,
+            title = { Text("Record a delivery quote") },
+            text = {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Keep each destination and delivery stage separate. Unknown fee stays blank.", color = Muted, fontSize = 12.sp)
+                    EditField("Destination (city/state/country)", destination) { destination = it }
+                    EditField("Fee (optional)", fee) { fee = it }
+                    EditField("Currency", feeCurrency) { feeCurrency = it }
+                    EditField("Stage", stage) { stage = it }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (destination.isNotBlank()) {
+                        onQuote(initial.copy(name=name, description=description, price=price, currency=currency), destination, fee.toDoubleOrNull()?.takeIf { it >= 0 }, feeCurrency, stage)
+                        quoteOpen = false
+                    }
+                }) { Text("SAVE QUOTE", color = Mint) }
+            },
+            dismissButton = { TextButton(onClick = { quoteOpen = false }) { Text("CANCEL", color = Muted) } }
+        )
+    }
 }
 @Composable private fun EditField(label:String,value:String,modifier:Modifier=Modifier,onChange:(String)->Unit){Column(modifier){Text(label,color=Muted,fontSize=11.sp);TextField(value,onChange,modifier=Modifier.fillMaxWidth(),singleLine=true,colors=TextFieldDefaults.colors(focusedContainerColor=Ink,unfocusedContainerColor=Ink,focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedIndicatorColor=Mint,unfocusedIndicatorColor=Muted))}}
 @Composable private fun androidx.compose.foundation.layout.RowScope.Metric(label:String,value:String){Column(Modifier.weight(1f).background(Panel,RoundedCornerShape(14.dp)).padding(15.dp)){Text(value,color=Mint,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(label,color=Muted,fontSize=12.sp)}}

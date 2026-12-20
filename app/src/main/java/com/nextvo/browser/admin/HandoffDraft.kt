@@ -154,16 +154,27 @@ object HandoffDraftBuilder {
 
     private fun isNonPublicIp(host: String): Boolean {
         if (host.contains(':')) return runCatching {
-            val addr=java.net.InetAddress.getByName(host);val b=addr.address
-            addr.isAnyLocalAddress||addr.isLoopbackAddress||addr.isLinkLocalAddress||addr.isSiteLocalAddress||addr.isMulticastAddress||
-                (b.size==16&&((b[0].toInt() and 0xff) in 0xfc..0xfd||(b[0].toInt() and 0xff)==0xff||((b[0].toInt() and 0xff)==0x20&&(b[1].toInt() and 0xff)==0x01&&(b[2].toInt() and 0xff)==0x0d&&(b[3].toInt() and 0xff)==0xb8))
+            val address = java.net.InetAddress.getByName(host)
+            val bytes = address.address.map { it.toInt() and 0xff }
+            val uniqueLocal = bytes.size == 16 && (bytes[0] in 0xfc..0xfd)
+            val multicast = bytes.firstOrNull() == 0xff
+            val documentation = bytes.size == 16 && bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8
+            address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+                address.isSiteLocalAddress || address.isMulticastAddress || uniqueLocal || multicast || documentation
         }.getOrDefault(true)
-        if (!host.all { it.isDigit() || it=='.' }) return false
-        val octets=host.split('.')
-        if(octets.size!=4||octets.any{val n=it.toIntOrNull();it.isEmpty()||n==null||n !in 0..255}) return true
-        val a=octets[0].toInt();val b=octets[1].toInt();val c=octets[2].toInt()
-        return a==0||a==10||a==127||(a==169&&b==254)||(a==172&&b in 16..31)||(a==192&&b==168)||
-            (a==100&&b in 64..127)||(a==192&&b==0&&c==0)||(a==192&&b==0&&c==2)||(a==198&&b in 18..19)||
-            (a==198&&b==51&&c==100)||(a==203&&b==0&&c==113)||a>=224
+        if (!host.all { it.isDigit() || it == '.' }) return false
+        val octets = host.split('.')
+        if (octets.size != 4 || octets.any { part ->
+                val value = part.toIntOrNull()
+                part.isEmpty() || value == null || value !in 0..255
+            }) return true
+        val a = octets[0].toInt()
+        val b = octets[1].toInt()
+        val c = octets[2].toInt()
+        return a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 100 && b in 64..127) ||
+            (a == 192 && b == 0 && c == 0) || (a == 192 && b == 0 && c == 2) ||
+            (a == 198 && b in 18..19) || (a == 198 && b == 51 && c == 100) ||
+            (a == 203 && b == 0 && c == 113) || a >= 224
     }
 }
