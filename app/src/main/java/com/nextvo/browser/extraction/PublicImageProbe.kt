@@ -106,6 +106,6 @@ object PublicImageProbe {
                 connection?.disconnect()
             }
         }
-        PublicImageResult(null, "Image redirect could not be resolved")
+        return PublicImageResult(null, "Image redirect could not be resolved")
     }
 }
