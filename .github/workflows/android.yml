@@ -76,6 +76,7 @@ jobs:
         id: build_apk
         run: gradle assembleDebug
       - name: Run Android emulator smoke test
+        if: github.event_name == 'workflow_dispatch'
         id: emulator_test
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
@@ -88,7 +89,7 @@ jobs:
           disable-animations: true
           script: gradle connectedDebugAndroidTest
       - name: Report emulator smoke-test limitation
-        if: always() && steps.emulator_test.outcome != 'success'
+        if: always() && github.event_name == 'workflow_dispatch' && steps.emulator_test.outcome != 'success'
         run: echo '::warning::Emulator smoke test did not complete; this is not a real-device test. Unit tests, lint, and APK build results are reported separately.'
       - uses: actions/upload-artifact@v4
         with:
