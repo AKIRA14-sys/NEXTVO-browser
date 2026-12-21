@@ -57,7 +57,7 @@ jobs:
                       issue = case.find('error')
                   if issue is not None:
                       detail = (issue.get('message') or 'failed') + '\\n' + (issue.text or '')
-                  failures.append(f"{case.get('classname')}.{case.get('name')}: {detail.strip()[:1600]}")
+                      failures.append(f"{case.get('classname')}.{case.get('name')}: {detail.strip()[:1600]}")
           if failures:
               for failure in failures:
                   print(f'::error::{failure.replace(chr(10), " | ")}')
