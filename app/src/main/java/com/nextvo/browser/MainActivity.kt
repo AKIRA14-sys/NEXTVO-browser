@@ -16,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -27,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import com.nextvo.browser.data.*
 import com.nextvo.browser.extraction.ProductExtractor
+import com.nextvo.browser.extraction.PublicImageProbe
 import com.nextvo.browser.extraction.EXTRACT_JS
 import com.nextvo.browser.browser.NavigationDecision
 import com.nextvo.browser.browser.NavigationPolicy
@@ -311,6 +314,13 @@ private fun ProductReview(
     var feeCurrency by remember { mutableStateOf("NGN") }
     var stage by remember { mutableStateOf("Supplier to NEXTVO") }
     val reviewContext = LocalContext.current
+    val galleryUrls = remember(initial.id) { (listOf(initial.imageUrl) + runCatching { org.json.JSONArray(initial.galleryImagesJson) }.getOrNull()?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()).filter(String::isNotBlank).distinct().take(16) }
+    val imageChecks = remember(initial.id) { mutableStateMapOf<String, Boolean>() }
+    val imageChecksPending = galleryUrls.any { it !in imageChecks }
+    val checkedProduct = editedProduct.copy(
+        imageUrl = galleryUrls.firstOrNull { imageChecks[it] == true }.orEmpty(),
+        galleryImagesJson = org.json.JSONArray(galleryUrls.filter { imageChecks[it] == true }).toString()
+    )
     val missing = buildList {
         if (initial.price.isBlank()) add("price")
         if (initial.imageUrl.isBlank()) add("main image")
@@ -335,10 +345,11 @@ private fun ProductReview(
                 EditField("Availability", availability) { availability = it }
                 EditField("Seller", seller) { seller = it }
                 if(initial.rating.isNotBlank()||initial.reviewCount.isNotBlank())Text("Supplier rating: ${initial.rating.ifBlank { "unknown" }} · ${initial.reviewCount.ifBlank { "unknown" }} reviews",color=Mint,fontSize=12.sp)
-                Text("Gallery / public media URLs",color=Muted,fontSize=11.sp)
-                (runCatching { org.json.JSONArray(initial.galleryImagesJson) }.getOrNull()?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()).take(16).forEach { media ->
-                    Row(verticalAlignment=Alignment.CenterVertically){Text(media,Modifier.weight(1f),color=Muted,fontSize=10.sp,maxLines=2);TextButton(onClick={if(NavigationPolicy.classify(media) is NavigationDecision.Web)runCatching{reviewContext.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(media)),"Open product image"))}}){Text("VIEW",color=Mint)}}
-                }
+                Text("Product image gallery · links are checked before save or sharing",color=Muted,fontSize=11.sp)
+                galleryUrls.forEach { media -> ProductImagePreview(media) { isUsable -> imageChecks[media]=isUsable } }
+                if(imageChecksPending)Text("Checking public image links… Save, copy and send become available when checks finish.",color=Muted,fontSize=11.sp)
+                else if(galleryUrls.isNotEmpty()&&imageChecks.values.none{it})Text("No image link could be verified. Broken or unresolved images will be excluded from the draft.",color=Color(0xFFFFC56B),fontSize=12.sp)
+                else if(imageChecks.values.any{!it})Text("${imageChecks.values.count{!it}} broken or unresolved image link(s) will be excluded from the saved product and Admin draft.",color=Color(0xFFFFC56B),fontSize=12.sp)
                 (runCatching { org.json.JSONArray(initial.videosJson) }.getOrNull()?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()).take(8).forEach { media ->
                     Row(verticalAlignment=Alignment.CenterVertically){Text("Public video · $media",Modifier.weight(1f),color=Mint,fontSize=10.sp,maxLines=2);TextButton(onClick={if(NavigationPolicy.classify(media) is NavigationDecision.Web)runCatching{reviewContext.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(media)),"Open product video"))}}){Text("PLAY",color=Mint)}}
                 }
@@ -359,13 +370,13 @@ private fun ProductReview(
         confirmButton = {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(onClick = { quoteOpen = true }) { Text("DELIVERY", color = Mint) }
-                TextButton(onClick = { onShare(editedProduct) }) { Text("SEND", color = Mint) }
-                TextButton(onClick = {
-                    val draft = HandoffDraftBuilder.build(editedProduct)
+                TextButton(enabled=!imageChecksPending,onClick = { onShare(checkedProduct) }) { Text("SEND", color = Mint) }
+                TextButton(enabled=!imageChecksPending,onClick = {
+                    val draft = HandoffDraftBuilder.build(checkedProduct)
                     if (draft.json == null) android.widget.Toast.makeText(reviewContext, draft.error ?: "Draft invalid", android.widget.Toast.LENGTH_LONG).show()
                     else { val clipboard = reviewContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; clipboard.setPrimaryClip(android.content.ClipData.newPlainText("NEXTVO product draft", draft.json)); android.widget.Toast.makeText(reviewContext, "Validated JSON copied", android.widget.Toast.LENGTH_SHORT).show() }
                 }) { Text("COPY JSON", color = Mint) }
-                TextButton(onClick = { onSave(editedProduct) }) { Text("SAVE", color = Mint) }
+                TextButton(enabled=!imageChecksPending,onClick = { onSave(checkedProduct) }) { Text("SAVE", color = Mint) }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("CLOSE", color = Muted) } }
@@ -387,13 +398,27 @@ private fun ProductReview(
             confirmButton = {
                 TextButton(onClick = {
                     if (destination.isNotBlank()) {
-                        onQuote(editedProduct, destination, fee.toDoubleOrNull()?.takeIf { it >= 0 }, feeCurrency, stage)
+                        onQuote(checkedProduct, destination, fee.toDoubleOrNull()?.takeIf { it >= 0 }, feeCurrency, stage)
                         quoteOpen = false
                     }
                 }) { Text("SAVE QUOTE", color = Mint) }
             },
             dismissButton = { TextButton(onClick = { quoteOpen = false }) { Text("CANCEL", color = Muted) } }
         )
+    }
+}
+@Composable private fun ProductImagePreview(url:String,onResult:(Boolean)->Unit){
+    var result by remember(url){mutableStateOf<com.nextvo.browser.extraction.PublicImageResult?>(null)}
+    val latestResult by rememberUpdatedState(onResult)
+    LaunchedEffect(url){val loaded=PublicImageProbe.load(url);result=loaded;latestResult(loaded.error==null)}
+    Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(10.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        val bitmap=result?.bitmap
+        if(bitmap!=null) androidx.compose.foundation.Image(bitmap.asImageBitmap(),contentDescription="Product image preview",modifier=Modifier.size(76.dp),contentScale=ContentScale.Crop)
+        else Box(Modifier.size(76.dp).background(Ink,RoundedCornerShape(8.dp)),contentAlignment=Alignment.Center){if(result==null)CircularProgressIndicator(color=Mint,modifier=Modifier.size(22.dp),strokeWidth=2.dp)else Text("NO PREVIEW",color=Muted,fontSize=8.sp)}
+        Column(Modifier.weight(1f)){
+            Text(url,color=Muted,fontSize=9.sp,maxLines=2)
+            Text(when{result==null->"Checking link…";result?.error==null->"Verified image · preview loaded";else->result?.error.orEmpty()},color=if(result?.error==null&&result!=null)Mint else Color(0xFFFFC56B),fontSize=10.sp,maxLines=2)
+        }
     }
 }
 @Composable private fun EditField(label:String,value:String,modifier:Modifier=Modifier,onChange:(String)->Unit){Column(modifier){Text(label,color=Muted,fontSize=11.sp);TextField(value,onChange,modifier=Modifier.fillMaxWidth(),singleLine=true,colors=TextFieldDefaults.colors(focusedContainerColor=Ink,unfocusedContainerColor=Ink,focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedIndicatorColor=Mint,unfocusedIndicatorColor=Muted))}}
