@@ -53,10 +53,11 @@ jobs:
                   if issue is None:
                       issue = case.find('error')
                   if issue is not None:
-                      failures.append(f"{case.get('classname')}.{case.get('name')}: {(issue.get('message') or issue.text or 'failed').strip()[:500]}")
+                      detail = (issue.get('message') or 'failed') + '\\n' + (issue.text or '')
+                  failures.append(f"{case.get('classname')}.{case.get('name')}: {detail.strip()[:1600]}")
           if failures:
               for failure in failures:
-                  print(f'::error::{failure}')
+                  print(f'::error::{failure.replace(chr(10), " | ")}')
                   print(failure, file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))
           elif not reports and '${{ steps.checks.outcome }}' != 'success':
               print('No JUnit XML was produced; inspect gradle-check.log in nextvo-test-diagnostics artifact.', file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))

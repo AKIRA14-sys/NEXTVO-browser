@@ -2,6 +2,8 @@ package com.nextvo.browser.extraction
 
 import android.net.Uri
 import com.nextvo.browser.data.ProductEntity
+import com.nextvo.browser.browser.NavigationDecision
+import com.nextvo.browser.browser.NavigationPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -34,9 +36,7 @@ data class ExtractedProduct(
 
 object ProductExtractor {
     fun decodeEvaluationResult(raw: String): String? = runCatching { when(val value=JSONTokener(raw).nextValue()){is String->value;is JSONObject->value.toString();else->null} }.getOrNull()
-    fun validHttpUrl(raw: String): Boolean = runCatching {
-        val u = Uri.parse(raw); (u.scheme.equals("https", true) || u.scheme.equals("http", true)) && !u.host.isNullOrBlank() && u.userInfo.isNullOrEmpty()
-    }.getOrDefault(false)
+    fun validHttpUrl(raw: String): Boolean = NavigationPolicy.classify(raw) is NavigationDecision.Web
 
     /** `pageData` is decoded JSON text returned by JSONTokener from evaluateJavascript. */
     fun extract(url: String, pageTitle: String, pageData: String): ExtractedProduct? {
@@ -92,6 +92,7 @@ object ProductExtractor {
         return runCatching { uri.normalize().toASCIIString() }.getOrNull()
     }
     private fun mediaIdentity(value: String): String = runCatching {
-        val uri=java.net.URI(value); java.net.URI(uri.scheme.orEmpty().lowercase(), null, uri.host.orEmpty().lowercase(), uri.port, uri.path, uri.query, null).toASCIIString()
+        val uri=java.net.URI(value)
+        "${uri.scheme.orEmpty().lowercase()}://${uri.rawAuthority.orEmpty().lowercase()}${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
     }.getOrDefault(value)
 }
