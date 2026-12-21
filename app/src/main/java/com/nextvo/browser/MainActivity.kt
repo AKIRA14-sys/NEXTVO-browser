@@ -14,6 +14,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -40,7 +43,20 @@ import org.json.JSONObject
 import java.util.UUID
 
 private val Ink = Color(0xFF080B12); private val Panel = Color(0xFF121925); private val Mint = Color(0xFF52F2C2); private val Muted = Color(0xFF9AA8B8)
-private class BrowserTabState(val id:Int, initialUrl:String){var url by mutableStateOf(initialUrl);var view by mutableStateOf<WebView?>(null)}
+private class BrowserTabState(val id:Int, initialUrl:String){
+    var url by mutableStateOf(initialUrl)
+    var title by mutableStateOf("")
+    var progress by mutableIntStateOf(0)
+    var isLoading by mutableStateOf(false)
+    var pendingUrl by mutableStateOf("")
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    var error by mutableStateOf("")
+    var restoringAfterFailure by mutableStateOf(false)
+    var view by mutableStateOf<WebView?>(null)
+    var savedWebState:Bundle? = null
+    var pendingAppLink by mutableStateOf<NavigationDecision.AppLink?>(null)
+}
 class MainActivity : ComponentActivity() {
     private lateinit var db: BrowserDatabase
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState)
@@ -58,58 +74,89 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
 
 @Composable private fun App(db: BrowserDatabase) {
     var section by remember { mutableStateOf("Home") }; var url by remember { mutableStateOf("https://www.google.com") }; var address by remember { mutableStateOf("") }; var extractorUrl by remember { mutableStateOf("") }
-    val tabs=remember{mutableStateListOf(BrowserTabState(1,"https://www.google.com"))};var selectedTabId by remember{mutableIntStateOf(1)};var nextTabId by remember{mutableIntStateOf(2)};var tabPicker by remember{mutableStateOf(false)}
-    var web by remember { mutableStateOf<WebView?>(null) }; var webGeneration by remember { mutableIntStateOf(0) }; var product by remember { mutableStateOf<ProductEntity?>(null) }; var pendingAppLink by remember { mutableStateOf<NavigationDecision.AppLink?>(null) }; var navError by remember { mutableStateOf("") }
+    val tabSaver=listSaver<SnapshotStateList<BrowserTabState>,String>(save={state->state.flatMap{listOf(it.id.toString(),it.url,it.title)}},restore={saved->mutableStateListOf<BrowserTabState>().apply{saved.chunked(3).forEach{row->if(row.size==3)add(BrowserTabState(row[0].toIntOrNull()?:1,row[1]).also{it.title=row[2]})};if(isEmpty())add(BrowserTabState(1,"https://www.google.com"))}})
+    val tabs=rememberSaveable(saver=tabSaver){mutableStateListOf(BrowserTabState(1,"https://www.google.com"))};var selectedTabId by rememberSaveable{mutableIntStateOf(1)};var nextTabId by rememberSaveable{mutableIntStateOf(2)};var tabPicker by remember{mutableStateOf(false)}
+    var webGeneration by remember { mutableIntStateOf(0) }; var product by remember { mutableStateOf<ProductEntity?>(null) }
     val activeTab=tabs.firstOrNull{it.id==selectedTabId} ?: tabs.first()
-    var products by remember { mutableStateOf(emptyList<ProductEntity>()) }; var bookmarks by remember { mutableStateOf(emptyList<BookmarkEntity>()) }; var visits by remember { mutableStateOf(emptyList<VisitEntity>()) }; var message by remember { mutableStateOf("") }; var progress by remember { mutableIntStateOf(0) }
+    var products by remember { mutableStateOf(emptyList<ProductEntity>()) }; var bookmarks by remember { mutableStateOf(emptyList<BookmarkEntity>()) }; var visits by remember { mutableStateOf(emptyList<VisitEntity>()) }; var message by remember { mutableStateOf("") }
     val context = LocalContext.current
     LaunchedEffect(Unit) { db.products().observeAll().collect { products = it } }
     LaunchedEffect(Unit) { db.bookmarks().observeAll().collect { bookmarks = it } }
     LaunchedEffect(Unit) { db.visits().recent().collect { visits = it } }
     val lifecycleOwner=LocalLifecycleOwner.current
+    val currentActiveTab by rememberUpdatedState(activeTab)
     DisposableEffect(lifecycleOwner) {
-        val observer=LifecycleEventObserver{_,event->when(event){Lifecycle.Event.ON_PAUSE->{tabs.forEach{it.view?.onPause()};web?.pauseTimers()};Lifecycle.Event.ON_RESUME->{tabs.forEach{it.view?.onResume()};web?.resumeTimers()};else->Unit}}
+        val observer=LifecycleEventObserver{_,event->when(event){Lifecycle.Event.ON_PAUSE->{tabs.forEach{it.view?.onPause()};currentActiveTab.view?.pauseTimers()};Lifecycle.Event.ON_RESUME->{tabs.forEach{it.view?.onResume()};currentActiveTab.view?.resumeTimers()};else->Unit}}
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer);tabs.toList().forEach { tab -> tab.view?.let { v -> runCatching { v.stopLoading();(v.parent as? android.view.ViewGroup)?.removeView(v);v.destroy() } };tab.view=null } }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            tabs.toList().forEach { tab -> tab.view?.let { view -> runCatching { view.stopLoading();(view.parent as? android.view.ViewGroup)?.removeView(view);view.destroy() } };tab.view=null }
+        }
     }
-    fun interceptNonWebUrl(raw: String, target: WebView? = web) {
+    fun releaseTabView(tab: BrowserTabState, preserveState: Boolean) {
+        val view=tab.view ?: return
+        if (preserveState) tab.savedWebState=runCatching{Bundle().also{view.saveState(it)}}.getOrNull()
+        runCatching { view.stopLoading();(view.parent as? android.view.ViewGroup)?.removeView(view);view.destroy() }
+        tab.view=null
+    }
+    fun selectTab(tab: BrowserTabState) {
+        if(tab.id==selectedTabId)return
+        releaseTabView(activeTab,true)
+        selectedTabId=tab.id
+        url=tab.url
+        address=""
+        webGeneration++
+    }
+    fun interceptNonWebUrl(raw: String, tab: BrowserTabState = activeTab, target: WebView? = tab.view) {
         when (val decision = NavigationPolicy.classify(raw)) {
             is NavigationDecision.Web -> Unit
-            is NavigationDecision.Blocked -> { target?.stopLoading(); navError = decision.reason }
+            is NavigationDecision.Blocked -> { target?.stopLoading(); tab.error = decision.reason }
             is NavigationDecision.AppLink -> {
                 target?.stopLoading()
                 if (decision.scheme == "intent") {
                     val fallback = safeIntentWebFallback(raw)
                     if (fallback != null) {
-                        url = fallback; activeTab.url = fallback; target?.loadUrl(fallback)
+                        tab.error=""
+                        tab.url=fallback
+                        if(tab.id==selectedTabId)url=fallback
+                        target?.loadUrl(fallback)
                         return
                     }
                 }
-                pendingAppLink = decision
-                navError = ""
+                tab.pendingAppLink = decision
+                tab.error = ""
             }
         }
     }
-    fun navigate(raw: String) {
+    fun navigate(raw: String, tab: BrowserTabState = activeTab) {
         val input = raw.trim()
         if (input.isBlank()) return
-        if (NavigationPolicy.hasExplicitScheme(input)) {
-            when (val decision = NavigationPolicy.classify(input)) {
-                is NavigationDecision.Web -> { url=decision.url;activeTab.url=decision.url;web?.loadUrl(decision.url) }
-                is NavigationDecision.AppLink -> interceptNonWebUrl(input)
-                is NavigationDecision.Blocked -> navError=decision.reason
+        val destination = if (NavigationPolicy.hasExplicitScheme(input)) input else if (input.contains('.') && !input.contains(' ')) "https://$input" else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
+        when (val decision = NavigationPolicy.classify(destination)) {
+            is NavigationDecision.Web -> {
+                tab.error="";tab.pendingAppLink=null;tab.pendingUrl=decision.url
+                tab.isLoading=true;tab.progress=5
+                tab.view?.loadUrl(decision.url)
             }
-            return
+            is NavigationDecision.AppLink -> interceptNonWebUrl(destination,tab)
+            is NavigationDecision.Blocked -> tab.error=decision.reason
         }
-        val normalized = if (input.contains('.') && !input.contains(' ')) "https://$input" else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
-        when (val decision = NavigationPolicy.classify(normalized)) {
-            is NavigationDecision.Web -> { url=decision.url;activeTab.url=decision.url;web?.loadUrl(decision.url) }
-            is NavigationDecision.AppLink -> interceptNonWebUrl(normalized)
-            is NavigationDecision.Blocked -> navError=decision.reason
+    }
+    fun extractCurrent(tab:BrowserTabState=activeTab) {
+        val view=tab.view
+        if(view==null){message="Browser page is not ready. Wait for the page to load, then retry extraction.";return}
+        val sourceUrl=tab.url
+        val sourceTitle=tab.title.ifBlank{view.title.orEmpty()}
+        view.evaluateJavascript(EXTRACT_JS){raw->
+            if(tabs.none{it.id==tab.id})return@evaluateJavascript
+            val decoded=ProductExtractor.decodeEvaluationResult(raw)
+            val extracted=decoded?.let{ProductExtractor.extract(sourceUrl,sourceTitle,it)}
+            if(extracted==null)message="No product could be verified on this page. Check that this is a product detail page and that its information is visible in your current session."
+            else {product=ProductExtractor.toEntity(sourceUrl,extracted);message=""}
         }
     }
     fun openMarketplaceApp() {
-        val appLink = pendingAppLink ?: return
+        val appLink = activeTab.pendingAppLink ?: return
         val packageName = when (appLink.scheme) {
             "aliexpress" -> "com.alibaba.aliexpresshd"
             "temu" -> "com.einnovation.temu"
@@ -120,11 +167,11 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
             "jiji" -> "jiji.ng"
             else -> null
         }
-        if (packageName == null) { navError="No known marketplace app handler is configured. Stay in NEXTVO Browser and use the supplier's HTTPS product URL.";pendingAppLink=null;return }
+        if (packageName == null) { activeTab.error="No known marketplace app handler is configured. Stay in NEXTVO Browser and use the supplier's HTTPS product URL.";activeTab.pendingAppLink=null;return }
         val launch = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(appLink.rawUrl)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(packageName)
-        runCatching { context.startActivity(launch) }.onSuccess { pendingAppLink=null }.onFailure {
-            pendingAppLink=null
-            navError="${appLink.marketplace ?: "Marketplace"} app is not installed or cannot open this link. You are still on the last web page; paste the original HTTPS product URL to continue."
+        runCatching { context.startActivity(launch) }.onSuccess { activeTab.pendingAppLink=null }.onFailure {
+            activeTab.pendingAppLink=null
+            activeTab.error="${appLink.marketplace ?: "Marketplace"} app is not installed or cannot open this link. You are still on the last web page; paste the original HTTPS product URL to continue."
         }
     }
     Scaffold(containerColor=Ink, bottomBar={ NavigationBar(containerColor=Panel) { listOf("Home","Browser","Library","Analytics","AI & Settings").forEach { item -> NavigationBarItem(selected=section==item,onClick={section=item},icon={ Icon(when(item){"Home"->Icons.Default.Home;"Browser"->Icons.Default.Public;"Extractor"->Icons.Default.Search;"Library"->Icons.Default.Inventory2;"Analytics"->Icons.Default.Analytics;else->Icons.Default.Settings},null) },label={Text(item, fontSize=10.sp)}) } } }) { padding ->
@@ -133,47 +180,81 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
             when(section) {
                 "Browser" -> {
                     Row(Modifier.padding(horizontal=14.dp).fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(10.dp), verticalAlignment=Alignment.CenterVertically) {
-                        IconButton(onClick={web?.goBack()}){Icon(Icons.Default.ArrowBack,null,tint=Color.White)}
-                        BasicTextField(value=address.ifBlank{url},onValueChange={address=it},singleLine=true,textStyle=androidx.compose.ui.text.TextStyle(color=Color.White,fontSize=13.sp),modifier=Modifier.weight(1f),decorationBox={inner-> Box { if(address.isEmpty()) Text(url, color=Muted,fontSize=13.sp,maxLines=1); inner() } }, keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go), keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={navigate(address);address=""}))
+                        IconButton(onClick={activeTab.view?.goBack()}){Icon(Icons.Default.ArrowBack,null,tint=Color.White)}
+                        BasicTextField(value=address.ifBlank{activeTab.pendingUrl.ifBlank{activeTab.url}},onValueChange={address=it},singleLine=true,textStyle=androidx.compose.ui.text.TextStyle(color=Color.White,fontSize=13.sp),modifier=Modifier.weight(1f),decorationBox={inner-> Box { if(address.isEmpty()) Text(url, color=Muted,fontSize=13.sp,maxLines=1); inner() } }, keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go), keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={navigate(address);address=""}))
                         IconButton(onClick={ navigate(address.ifBlank{url});address="" }){Icon(Icons.Default.ArrowForward,null,tint=Mint)}
                     }
-                    LinearProgressIndicator(progress={progress/100f}, modifier=Modifier.fillMaxWidth().height(2.dp), color=Mint, trackColor=Ink)
-                    if (pendingAppLink != null || navError.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=14.dp, vertical=5.dp).background(Panel, RoundedCornerShape(12.dp)).padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
-                        Text(navError.ifBlank { "${pendingAppLink?.marketplace ?: "External"} app link intercepted. Your current page was kept." }, Modifier.weight(1f), color=Muted, fontSize=11.sp)
-                        pendingAppLink?.let { TextButton(onClick={openMarketplaceApp()}) { Text("OPEN APP",color=Mint) } }
-                        TextButton(onClick={pendingAppLink=null;navError=""}) { Text("DISMISS",color=Muted) }
+                    LinearProgressIndicator(progress={activeTab.progress/100f},  modifier=Modifier.fillMaxWidth().height(2.dp), color=Mint, trackColor=Ink)
+                    if (activeTab.pendingAppLink != null || activeTab.error.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=14.dp, vertical=5.dp).background(Panel, RoundedCornerShape(12.dp)).padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
+                        Text(activeTab.error.ifBlank { "${activeTab.pendingAppLink?.marketplace ?: "External"} app link intercepted. Your current page was kept." }, Modifier.weight(1f), color=Muted, fontSize=11.sp)
+                        activeTab.pendingAppLink?.let { TextButton(onClick={openMarketplaceApp()}) { Text("OPEN APP",color=Mint) } }
+                        TextButton(onClick={activeTab.pendingAppLink=null;activeTab.error=""}) { Text("DISMISS",color=Muted) }
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=6.dp), verticalAlignment=Alignment.CenterVertically) { TextButton(onClick={tabPicker=true}){Text("TAB ${tabs.indexOf(activeTab)+1}/${tabs.size}",color=Muted,fontSize=12.sp)}; Spacer(Modifier.weight(1f)); TextButton(onClick={val t=BrowserTabState(nextTabId++,"https://www.google.com");tabs.add(t);selectedTabId=t.id;url=t.url;web=null;webGeneration++}){Text("+ TAB",color=Mint)}; TextButton(onClick={web?.reload()}){Text("RELOAD",color=Mint)}; TextButton(onClick={lifecycleScopeSafe(context){db.bookmarks().insert(BookmarkEntity(java.util.UUID.randomUUID().toString(),web?.title.orEmpty().ifBlank{url},url));message="Bookmark saved on this device."}}){Text("BOOKMARK",color=Mint)}; Button(onClick={val active=web;if(active==null)message="Browser page is not ready. Retry after it finishes loading." else active.evaluateJavascript(EXTRACT_JS){ raw -> val data=ProductExtractor.decodeEvaluationResult(raw);val extracted=data?.let{ProductExtractor.extract(url,active.title.orEmpty(),it)};if(extracted==null)message="Could not identify product information on this page. Browse to a product detail page and retry." else {product=ProductExtractor.toEntity(url,extracted);message=""} }}, colors=ButtonDefaults.buttonColors(containerColor=Mint), contentPadding=PaddingValues(horizontal=12.dp)){Text("Extract",color=Ink)} }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp, vertical=6.dp), verticalAlignment=Alignment.CenterVertically) {
+                        TextButton(onClick={tabPicker=true}){Text("TAB ${tabs.indexOf(activeTab)+1}/${tabs.size}",color=Muted,fontSize=12.sp)}
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick={val t=BrowserTabState(nextTabId++,"https://www.google.com");tabs.add(t);selectTab(t)}){Text("+ TAB",color=Mint)}
+                        TextButton(onClick={activeTab.view?.reload()}){Text("RELOAD",color=Mint)}
+                        TextButton(onClick={lifecycleScopeSafe(context){db.bookmarks().insert(BookmarkEntity(UUID.randomUUID().toString(),activeTab.title.ifBlank{activeTab.url},activeTab.url));message="Bookmark saved on this device."}}){Text("BOOKMARK",color=Mint)}
+                        Button(onClick={extractCurrent(activeTab)}, colors=ButtonDefaults.buttonColors(containerColor=Mint), contentPadding=PaddingValues(horizontal=12.dp)){Text("Extract",color=Ink)}
+                    }
                     key(activeTab.id,webGeneration) {
                         AndroidView(factory={ c-> activeTab.view ?: WebView(c).apply {
-                            settings.javaScriptEnabled=true; settings.domStorageEnabled=true; settings.javaScriptCanOpenWindowsAutomatically=false
-                            settings.allowFileAccess=false; settings.allowContentAccess=false; settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.javaScriptEnabled=true
+                            settings.domStorageEnabled=true
+                            settings.javaScriptCanOpenWindowsAutomatically=false
+                            settings.setSupportMultipleWindows(true)
+                            settings.allowFileAccess=false
+                            settings.allowContentAccess=false
+                            settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            fun syncTabHistory(view:WebView){activeTab.canGoBack=view.canGoBack();activeTab.canGoForward=view.canGoForward();activeTab.title=view.title.orEmpty()}
                             webViewClient=object:WebViewClient(){
-                                override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-                                    val decision = NavigationPolicy.classify(request.url.toString())
-                                    return when (decision) {
-                                        is NavigationDecision.Web -> false
-                                        else -> { interceptNonWebUrl(request.url.toString(), v); true }
-                                    }
+                                override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest):Boolean = when(val d=NavigationPolicy.classify(request.url.toString())){
+                                    is NavigationDecision.Web->false
+                                    else->{interceptNonWebUrl(request.url.toString(),activeTab,v);true}
                                 }
                                 @Suppress("DEPRECATION")
-                                override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean {
-                                    val decision = NavigationPolicy.classify(url)
-                                    return when (decision) {
-                                        is NavigationDecision.Web -> false
-                                        else -> { interceptNonWebUrl(url, v); true }
-                                    }
+                                override fun shouldOverrideUrlLoading(v:WebView,destination:String):Boolean = when(NavigationPolicy.classify(destination)){
+                                    is NavigationDecision.Web->false
+                                    else->{interceptNonWebUrl(destination,activeTab,v);true}
                                 }
-                                override fun onPageStarted(v:WebView,u:String?,f:android.graphics.Bitmap?){u?.let{url=it;activeTab.url=it};progress=5}
-                                override fun onPageFinished(v:WebView,u:String?){progress=100;u?.let{page->lifecycleScopeSafe(context){db.visits().add(VisitEntity(title=v.title.orEmpty(),url=page))}}}
-                                override fun onReceivedError(v:WebView,r:WebResourceRequest,e:WebResourceError){if(r.isForMainFrame)message="Page could not load: ${e.description}"}
-                                override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean { runCatching{v.stopLoading();v.destroy()};if(web===v)web=null;activeTab.view=null;webGeneration++;progress=0;message=if(detail.didCrash())"The page renderer crashed. A fresh browser tab is being started." else "The page renderer was reclaimed by Android. The browser is restarting.";return true }
+                                override fun onPageStarted(v:WebView,u:String?,favicon:android.graphics.Bitmap?){activeTab.isLoading=true;activeTab.progress=5;activeTab.pendingAppLink=null;activeTab.restoringAfterFailure=false;syncTabHistory(v)}
+                                override fun onPageFinished(v:WebView,u:String?){
+                                    activeTab.isLoading=false;activeTab.progress=100
+                                    val committed=u?.let{NavigationPolicy.classify(it) as? NavigationDecision.Web}?.url
+                                    if(committed!=null){activeTab.url=committed;activeTab.pendingUrl="";if(activeTab.id==selectedTabId)url=committed;lifecycleScopeSafe(context){db.visits().add(VisitEntity(title=v.title.orEmpty(),url=committed))}}
+                                    syncTabHistory(v)
+                                }
+                                override fun onReceivedError(v:WebView,request:WebResourceRequest,error:WebResourceError){
+                                    if(request.isForMainFrame){activeTab.isLoading=false;activeTab.progress=0;activeTab.error="Page could not load: ${error.description}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
+                                }
+                                override fun onReceivedHttpError(v:WebView,request:WebResourceRequest,errorResponse:WebResourceResponse){
+                                    if(request.isForMainFrame&&errorResponse.statusCode>=400){activeTab.isLoading=false;activeTab.error="Page returned HTTP ${errorResponse.statusCode}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
+                                }
+                                override fun doUpdateVisitedHistory(v:WebView,u:String?,isReload:Boolean){syncTabHistory(v);u?.let{if(!activeTab.isLoading&&NavigationPolicy.classify(it)is NavigationDecision.Web){activeTab.url=it;if(activeTab.id==selectedTabId)url=it}}}
+                                override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{
+                                    runCatching{v.stopLoading();(v.parent as? android.view.ViewGroup)?.removeView(v);v.destroy()}
+                                    activeTab.view=null;activeTab.savedWebState=null;activeTab.isLoading=false;activeTab.progress=0
+                                    activeTab.error=if(detail.didCrash())"This page's renderer crashed. Reopening the tab at its last valid page." else "Android reclaimed this page renderer. Reopening the tab at its last valid page."
+                                    if(activeTab.id==selectedTabId)webGeneration++
+                                    return true
+                                }
                             }
-                            webChromeClient=object:WebChromeClient(){override fun onProgressChanged(v:WebView,p:Int){progress=p}}
-                            loadUrl(activeTab.url);activeTab.view=this;web=this
-                        }},update={it.onResume();it.resumeTimers();activeTab.view=it;web=it},modifier=Modifier.weight(1f),onRelease={v->runCatching{v.onPause();v.pauseTimers()};if(web===v)web=null})
+                            webChromeClient=object:WebChromeClient(){
+                                override fun onProgressChanged(v:WebView,p:Int){activeTab.progress=p.coerceIn(0,100);syncTabHistory(v)}
+                                override fun onCreateWindow(v:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:android.os.Message?):Boolean{activeTab.error="Pop-up blocked. Open supplier links in this tab to keep navigation safe.";return false}
+                            }
+                            activeTab.view=this
+                            val saved=activeTab.savedWebState;activeTab.savedWebState=null
+                            val restored=saved?.let{runCatching{restoreState(it)}.getOrNull()}!=null
+                            if(!restored)loadUrl(activeTab.pendingUrl.ifBlank{activeTab.url})
+                        }},update={it.onResume();it.resumeTimers();activeTab.view=it},modifier=Modifier.weight(1f),onRelease={v->runCatching{v.onPause();v.pauseTimers()}})
                     }
-                    Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp), horizontalArrangement=Arrangement.SpaceEvenly){ TextButton(onClick={web?.goBack()}){Text("Back",color=Muted)};TextButton(onClick={web?.goForward()}){Text("Forward",color=Muted)};TextButton(onClick={ context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),"Share page")) }){Text("Share",color=Muted)} }
+                    Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp),horizontalArrangement=Arrangement.SpaceEvenly){
+                        TextButton(enabled=activeTab.canGoBack,onClick={activeTab.view?.goBack()}){Text("Back",color=Muted)}
+                        TextButton(enabled=activeTab.canGoForward,onClick={activeTab.view?.goForward()}){Text("Forward",color=Muted)}
+                        TextButton(onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,activeTab.url),"Share page"))}){Text("Share",color=Muted)}
+                    }
                 }
                 "Home" -> LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp)) {
                     item { Spacer(Modifier.height(14.dp)); Text("Source smarter.",fontSize=30.sp,fontWeight=FontWeight.Bold); Text("Your product sourcing workstation",color=Muted,fontSize=14.sp); Spacer(Modifier.height(10.dp)); Button(onClick={section="Extractor"},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Mint)){Text("OPEN PRODUCT LINK EXTRACTOR",color=Ink)}; Spacer(Modifier.height(12.dp)); Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(18.dp)).padding(14.dp),verticalAlignment=Alignment.CenterVertically){Text("⌕",color=Mint,fontSize=22.sp); BasicTextField(address,{address=it},Modifier.weight(1f).padding(horizontal=10.dp),textStyle=androidx.compose.ui.text.TextStyle(color=Color.White,fontSize=14.sp),decorationBox={inner->Box{if(address.isEmpty())Text("Search or enter a product URL",color=Muted);inner()}});IconButton(onClick={navigate(address);address=""}){Icon(Icons.Default.ArrowForward,null,tint=Mint)} }; Spacer(Modifier.height(24.dp));Text("SUPPLIER SHORTCUTS",color=Muted,fontSize=11.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp);Spacer(Modifier.height(10.dp)) }
@@ -189,8 +270,11 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                     Text("NEXTVO Product Link Extractor",fontSize=24.sp,fontWeight=FontWeight.Bold)
                     Text("Paste a public supplier product URL, open it in the normal browser, then extract only information visible in your current session.",color=Muted,fontSize=13.sp)
                     TextField(extractorUrl,{extractorUrl=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("Paste supplier product URL")},colors=TextFieldDefaults.colors(focusedContainerColor=Panel,unfocusedContainerColor=Panel,focusedTextColor=Color.White,unfocusedTextColor=Color.White))
-                    Button(onClick={val entered=extractorUrl.trim();val raw=if(entered.isNotBlank()&&!NavigationPolicy.hasExplicitScheme(entered))"https://$entered" else entered;when(val d=NavigationPolicy.classify(raw)){is NavigationDecision.Web->{section="Browser";navigate(d.url)};is NavigationDecision.AppLink->{pendingAppLink=d;section="Browser"};is NavigationDecision.Blocked->message=d.reason}},Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Mint)){Text("OPEN IN BROWSER",color=Ink)}
-                    Button(onClick={if(web==null)message="Open the supplier product page in Browser first." else {section="Browser";web?.evaluateJavascript(EXTRACT_JS){ raw -> val data=ProductExtractor.decodeEvaluationResult(raw);val extracted=data?.let{ProductExtractor.extract(url,web?.title.orEmpty(),it)};if(extracted==null)message="No product data could be verified from this page. Check the URL and current page, then retry." else product=ProductExtractor.toEntity(url,extracted) } }},Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Panel)){Text("EXTRACT CURRENT PAGE",color=Mint)}
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton(onClick={val clip=(context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip;extractorUrl=clip?.takeIf{it.itemCount>0}?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()},modifier=Modifier.weight(1f)){Text("PASTE")}
+                        Button(onClick={val entered=extractorUrl.trim();val raw=if(entered.isNotBlank()&&!NavigationPolicy.hasExplicitScheme(entered))"https://$entered" else entered;when(val d=NavigationPolicy.classify(raw)){is NavigationDecision.Web->{section="Browser";navigate(d.url)};is NavigationDecision.AppLink->{activeTab.pendingAppLink=d;section="Browser"};is NavigationDecision.Blocked->message=d.reason}},modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Mint)){Text("OPEN IN BROWSER",color=Ink)}
+                    }
+                    Button(onClick={section="Browser";extractCurrent(activeTab)},Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Panel)){Text("EXTRACT PRODUCT",color=Mint)}
                     Text("SHORTCUTS",color=Muted,fontSize=11.sp,fontWeight=FontWeight.Bold)
                     val suppliers=listOf("Jumia" to "https://www.jumia.com.ng","Konga" to "https://www.konga.com","Temu" to "https://www.temu.com","1688" to "https://www.1688.com","AliExpress" to "https://www.aliexpress.com","Alibaba" to "https://www.alibaba.com","Jiji" to "https://jiji.ng")
                     suppliers.chunked(2).forEach{ row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){row.forEach{(name,link)->TextButton(onClick={extractorUrl=link;section="Browser";navigate(link)},modifier=Modifier.weight(1f)){Text(name,color=Mint)}};if(row.size==1)Spacer(Modifier.weight(1f))} }
@@ -212,30 +296,21 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                     tabs.toList().forEach { tab ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
-                                selectedTabId = tab.id
-                                url = tab.url
-                                web = tab.view
-                                webGeneration++
+                                selectTab(tab)
                                 tabPicker = false
                             }) {
                                 Text(tab.url, color = if (tab.id == selectedTabId) Mint else Color.White, maxLines = 1)
                             }
                             TextButton(onClick = {
-                                tab.view?.let { view ->
-                                    runCatching {
-                                        view.stopLoading()
-                                        (view.parent as? android.view.ViewGroup)?.removeView(view)
-                                        view.destroy()
-                                    }
-                                    tab.view = null
-                                }
+                                val wasSelected=selectedTabId==tab.id
+                                releaseTabView(tab,false)
+                                tab.savedWebState=null
                                 tabs.remove(tab)
                                 if (tabs.isEmpty()) tabs.add(BrowserTabState(nextTabId++, "https://www.google.com"))
-                                if (selectedTabId == tab.id) {
-                                    val replacement = tabs.first()
-                                    selectedTabId = replacement.id
-                                    url = replacement.url
-                                    web = replacement.view
+                                if (wasSelected) {
+                                    val replacement=tabs.first()
+                                    selectedTabId=replacement.id
+                                    url=replacement.url
                                     webGeneration++
                                 }
                             }) { Text("×", color = Muted) }
@@ -251,6 +326,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
         ProductReview(
             initial = current,
             onDismiss = { product = null },
+            onReviewSources = { source -> product=null;section="Browser";navigate(source) },
             onSave = { edited ->
                 lifecycleScopeSafe(context) {
                     db.products().save(edited)
@@ -293,6 +369,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
 private fun ProductReview(
     initial: ProductEntity,
     onDismiss: () -> Unit,
+    onReviewSources: (String) -> Unit,
     onSave: (ProductEntity) -> Unit,
     onShare: (ProductEntity) -> Unit,
     onQuote: (ProductEntity, String, Double?, String, String) -> Unit
@@ -369,8 +446,9 @@ private fun ProductReview(
         },
         confirmButton = {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = { onReviewSources(initial.sourceUrl) }) { Text("REVIEW SOURCE", color = Mint) }
                 TextButton(onClick = { quoteOpen = true }) { Text("DELIVERY", color = Mint) }
-                TextButton(enabled=!imageChecksPending,onClick = { onShare(checkedProduct) }) { Text("SEND", color = Mint) }
+                TextButton(enabled=!imageChecksPending,onClick = { onShare(checkedProduct) }) { Text("SEND TO ADMIN", color = Mint) }
                 TextButton(enabled=!imageChecksPending,onClick = {
                     val draft = HandoffDraftBuilder.build(checkedProduct)
                     if (draft.json == null) android.widget.Toast.makeText(reviewContext, draft.error ?: "Draft invalid", android.widget.Toast.LENGTH_LONG).show()
