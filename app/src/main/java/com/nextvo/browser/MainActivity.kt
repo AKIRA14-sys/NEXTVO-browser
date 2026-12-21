@@ -297,13 +297,14 @@ private fun ProductReview(
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var description by remember(initial.id) { mutableStateOf(initial.description) }
     var price by remember(initial.id) { mutableStateOf(initial.price) }
+    var originalPrice by remember(initial.id) { mutableStateOf(initial.originalPrice) }
     var currency by remember(initial.id) { mutableStateOf(initial.currency) }
     var brand by remember(initial.id) { mutableStateOf(initial.brand) }
     var category by remember(initial.id) { mutableStateOf(initial.category) }
     var sku by remember(initial.id) { mutableStateOf(initial.sku) }
     var availability by remember(initial.id) { mutableStateOf(initial.availability) }
     var seller by remember(initial.id) { mutableStateOf(initial.seller) }
-    val editedProduct = initial.copy(name=name, description=description, price=price, currency=currency, brand=brand, category=category, sku=sku, availability=availability, seller=seller)
+    val editedProduct = initial.copy(name=name, description=description, price=price, originalPrice=originalPrice, currency=currency, brand=brand, category=category, sku=sku, availability=availability, seller=seller)
     var quoteOpen by remember { mutableStateOf(false) }
     var destination by remember { mutableStateOf("") }
     var fee by remember { mutableStateOf("") }
@@ -345,6 +346,13 @@ private fun ProductReview(
                     EditField("Price", price, Modifier.weight(1f)) { price = it }
                     EditField("Currency", currency, Modifier.weight(1f)) { currency = it }
                 }
+                EditField("Original price", originalPrice) { originalPrice=it }
+                val features=runCatching{org.json.JSONArray(initial.featuresJson)}.getOrNull()
+                if(features!=null&&features.length()>0){Text("FEATURES",color=Muted,fontSize=11.sp);(0 until minOf(features.length(),40)).forEach{Text("• ${features.optString(it)}",color=Color.White,fontSize=12.sp)}}
+                val specs=runCatching{org.json.JSONObject(initial.specificationsJson)}.getOrNull()
+                if(specs!=null&&specs.length()>0){Text("SPECIFICATIONS",color=Muted,fontSize=11.sp);specs.keys().asSequence().take(40).forEach{key->Text("$key: ${specs.optString(key)}",color=Color.White,fontSize=12.sp)}}
+                val variants=runCatching{org.json.JSONArray(initial.variantsJson)}.getOrNull()
+                if(variants!=null&&variants.length()>0){Text("VARIANTS",color=Muted,fontSize=11.sp);(0 until minOf(variants.length(),40)).forEach{Text(variants.optJSONObject(it)?.toString().orEmpty(),color=Color.White,fontSize=12.sp)}}
                 Text("Unknown fields remain blank. Verify supplier claims before transferring.", color = Muted, fontSize = 12.sp)
             }
         },
