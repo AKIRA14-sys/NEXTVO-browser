@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.webkit.*
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -78,6 +79,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     val tabs=rememberSaveable(saver=tabSaver){mutableStateListOf(BrowserTabState(1,"https://www.google.com"))};var selectedTabId by rememberSaveable{mutableIntStateOf(1)};var nextTabId by rememberSaveable{mutableIntStateOf(2)};var tabPicker by remember{mutableStateOf(false)}
     var webGeneration by remember { mutableIntStateOf(0) }; var product by remember { mutableStateOf<ProductEntity?>(null) }
     val activeTab=tabs.firstOrNull{it.id==selectedTabId} ?: tabs.first()
+    BackHandler(enabled=section=="Browser"&&activeTab.canGoBack){activeTab.view?.goBack()}
     var products by remember { mutableStateOf(emptyList<ProductEntity>()) }; var bookmarks by remember { mutableStateOf(emptyList<BookmarkEntity>()) }; var visits by remember { mutableStateOf(emptyList<VisitEntity>()) }; var message by remember { mutableStateOf("") }
     val context = LocalContext.current
     LaunchedEffect(Unit) { db.products().observeAll().collect { products = it } }
@@ -117,8 +119,8 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                     val fallback = safeIntentWebFallback(raw)
                     if (fallback != null) {
                         tab.error=""
-                        tab.url=fallback
-                        if(tab.id==selectedTabId)url=fallback
+                        tab.savedWebState=null
+                        tab.pendingUrl=fallback
                         target?.loadUrl(fallback)
                         return
                     }
@@ -134,7 +136,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
         val destination = if (NavigationPolicy.hasExplicitScheme(input)) input else if (input.contains('.') && !input.contains(' ')) "https://$input" else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
         when (val decision = NavigationPolicy.classify(destination)) {
             is NavigationDecision.Web -> {
-                tab.error="";tab.pendingAppLink=null;tab.pendingUrl=decision.url
+                tab.error="";tab.pendingAppLink=null;tab.savedWebState=null;tab.pendingUrl=decision.url
                 tab.isLoading=true;tab.progress=5
                 tab.view?.loadUrl(decision.url)
             }
@@ -145,6 +147,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     fun extractCurrent(tab:BrowserTabState=activeTab) {
         val view=tab.view
         if(view==null){message="Browser page is not ready. Wait for the page to load, then retry extraction.";return}
+        if(tab.isLoading){message="Wait for the current page to finish loading before extracting so the source URL and page data match.";return}
         val sourceUrl=tab.url
         val sourceTitle=tab.title.ifBlank{view.title.orEmpty()}
         view.evaluateJavascript(EXTRACT_JS){raw->
@@ -226,10 +229,10 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                                     syncTabHistory(v)
                                 }
                                 override fun onReceivedError(v:WebView,request:WebResourceRequest,error:WebResourceError){
-                                    if(request.isForMainFrame){activeTab.isLoading=false;activeTab.progress=0;activeTab.error="Page could not load: ${error.description}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
+                                    if(request.isForMainFrame){activeTab.isLoading=false;activeTab.progress=0;activeTab.error="Page could not load: ${error.description}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;activeTab.pendingUrl="";v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
                                 }
                                 override fun onReceivedHttpError(v:WebView,request:WebResourceRequest,errorResponse:WebResourceResponse){
-                                    if(request.isForMainFrame&&errorResponse.statusCode>=400){activeTab.isLoading=false;activeTab.error="Page returned HTTP ${errorResponse.statusCode}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
+                                    if(request.isForMainFrame&&errorResponse.statusCode>=400){activeTab.isLoading=false;activeTab.error="Page returned HTTP ${errorResponse.statusCode}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;activeTab.pendingUrl="";v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
                                 }
                                 override fun doUpdateVisitedHistory(v:WebView,u:String?,isReload:Boolean){syncTabHistory(v);u?.let{if(!activeTab.isLoading&&NavigationPolicy.classify(it)is NavigationDecision.Web){activeTab.url=it;if(activeTab.id==selectedTabId)url=it}}}
                                 override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{
@@ -384,7 +387,15 @@ private fun ProductReview(
     var sku by remember(initial.id) { mutableStateOf(initial.sku) }
     var availability by remember(initial.id) { mutableStateOf(initial.availability) }
     var seller by remember(initial.id) { mutableStateOf(initial.seller) }
-    val editedProduct = initial.copy(name=name, description=description, price=price, originalPrice=originalPrice, currency=currency, brand=brand, category=category, sku=sku, availability=availability, seller=seller)
+    var rating by remember(initial.id) { mutableStateOf(initial.rating) }
+    var reviewCount by remember(initial.id) { mutableStateOf(initial.reviewCount) }
+    var featuresText by remember(initial.id) { mutableStateOf(runCatching { org.json.JSONArray(initial.featuresJson) }.getOrNull()?.let { a -> (0 until a.length()).joinToString(", ") { a.optString(it) } }.orEmpty()) }
+    var specificationsText by remember(initial.id) { mutableStateOf(runCatching { org.json.JSONObject(initial.specificationsJson) }.getOrNull()?.let { obj -> obj.keys().asSequence().map { "$it: ${obj.optString(it)}" }.joinToString("\n") }.orEmpty()) }
+    var variantsText by remember(initial.id) { mutableStateOf(runCatching { org.json.JSONArray(initial.variantsJson).toString() }.getOrDefault("[]")) }
+    val editedProduct = initial.copy(name=name, description=description, price=price, originalPrice=originalPrice, currency=currency, brand=brand, category=category, sku=sku, availability=availability, seller=seller, rating=rating, reviewCount=reviewCount,
+        featuresJson=org.json.JSONArray(featuresText.split(',').map(String::trim).filter(String::isNotBlank)).toString(),
+        specificationsJson=org.json.JSONObject().apply { specificationsText.lineSequence().forEach { line -> val colon=line.indexOf(':');if(colon>0)put(line.substring(0,colon).trim(),line.substring(colon+1).trim()) } }.toString(),
+        variantsJson=runCatching { org.json.JSONArray(variantsText).toString() }.getOrDefault(initial.variantsJson))
     var quoteOpen by remember { mutableStateOf(false) }
     var destination by remember { mutableStateOf("") }
     var fee by remember { mutableStateOf("") }
@@ -403,7 +414,11 @@ private fun ProductReview(
         if (initial.imageUrl.isBlank()) add("main image")
         if (initial.description.isBlank()) add("description")
         if (initial.brand.isBlank()) add("brand")
+        if (initial.category.isBlank()) add("category")
         if (initial.sku.isBlank()) add("SKU")
+        if (initial.currency.isBlank()) add("currency")
+        if (initial.availability.isBlank()) add("availability")
+        if (initial.seller.isBlank()) add("seller")
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -421,7 +436,13 @@ private fun ProductReview(
                 EditField("SKU", sku) { sku = it }
                 EditField("Availability", availability) { availability = it }
                 EditField("Seller", seller) { seller = it }
-                if(initial.rating.isNotBlank()||initial.reviewCount.isNotBlank())Text("Supplier rating: ${initial.rating.ifBlank { "unknown" }} · ${initial.reviewCount.ifBlank { "unknown" }} reviews",color=Mint,fontSize=12.sp)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    EditField("Rating", rating, Modifier.weight(1f)) { rating=it }
+                    EditField("Review count", reviewCount, Modifier.weight(1f)) { reviewCount=it }
+                }
+                EditField("Features (comma-separated)", featuresText) { featuresText=it }
+                EditField("Specifications (one Name: value per line)", specificationsText, singleLine=false) { specificationsText=it }
+                EditField("Variants JSON", variantsText, singleLine=false) { variantsText=it }
                 Text("Product image gallery · links are checked before save or sharing",color=Muted,fontSize=11.sp)
                 galleryUrls.forEach { media -> ProductImagePreview(media) { isUsable -> imageChecks[media]=isUsable } }
                 if(imageChecksPending)Text("Checking public image links… Save, copy and send become available when checks finish.",color=Muted,fontSize=11.sp)
@@ -499,7 +520,7 @@ private fun ProductReview(
         }
     }
 }
-@Composable private fun EditField(label:String,value:String,modifier:Modifier=Modifier,onChange:(String)->Unit){Column(modifier){Text(label,color=Muted,fontSize=11.sp);TextField(value,onChange,modifier=Modifier.fillMaxWidth(),singleLine=true,colors=TextFieldDefaults.colors(focusedContainerColor=Ink,unfocusedContainerColor=Ink,focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedIndicatorColor=Mint,unfocusedIndicatorColor=Muted))}}
+@Composable private fun EditField(label:String,value:String,modifier:Modifier=Modifier,singleLine:Boolean=true,onChange:(String)->Unit){Column(modifier){Text(label,color=Muted,fontSize=11.sp);TextField(value,onChange,modifier=Modifier.fillMaxWidth(),singleLine=singleLine,colors=TextFieldDefaults.colors(focusedContainerColor=Ink,unfocusedContainerColor=Ink,focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedIndicatorColor=Mint,unfocusedIndicatorColor=Muted))}}
 @Composable private fun androidx.compose.foundation.layout.RowScope.Metric(label:String,value:String){Column(Modifier.weight(1f).background(Panel,RoundedCornerShape(14.dp)).padding(15.dp)){Text(value,color=Mint,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(label,color=Muted,fontSize=12.sp)}}
 @Composable private fun EmptyCard(title:String,body:String){Column(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(16.dp)).padding(18.dp)){Text(title,color=Color.White,fontWeight=FontWeight.SemiBold);Spacer(Modifier.height(6.dp));Text(body,color=Muted,fontSize=13.sp)}}
 @Composable private fun ProductRow(p:ProductEntity,onClick:()->Unit){Column(Modifier.fillMaxWidth().padding(vertical=5.dp).background(Panel,RoundedCornerShape(14.dp)).clickable(onClick=onClick).padding(14.dp)){Text(p.name,color=Color.White,fontWeight=FontWeight.SemiBold);Text(p.supplier+if(p.price.isNotBlank())" · ${p.currency} ${p.price}" else " · price unknown",color=Mint,fontSize=12.sp);Text(p.sourceUrl,color=Muted,fontSize=10.sp,maxLines=1)}}
