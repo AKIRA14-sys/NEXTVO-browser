@@ -24,7 +24,10 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            sdkmanager --install 'emulator' 'system-images;android-35;google_apis;x86_64'
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
