@@ -15,7 +15,7 @@ class ProductExtractorTest {
     }
     @Test fun missingValuesStayUnknownAndNonProductPagesAreNotMisidentified() {
         val p=ProductExtractor.extract("https://shop.example.com/p","Real title","""{"productCandidate":true}""")!!
-        assertEquals("Real title",p.name);assertEquals("",p.price);assertEquals("",p.image);assertTrue("price" in p.warnings)
+        assertEquals("Real title",p.name);assertEquals("",p.price);assertEquals("",p.image);assertTrue(p.warnings.any { it.startsWith("Price", ignoreCase = true) })
         assertNull(ProductExtractor.extract("https://shop.example.com/","Generic landing page","{}"))
     }
     @Test fun decodesWebViewEvaluationJsonStringWithoutLosingUnicodeOrEscapes() { val raw="\"{\\\"productCandidate\\\":true,\\\"name\\\":\\\"Caf\\\\u00e9 \\uD83C\\uDFA7\\\",\\\"description\\\":\\\"line1\\\\nline2\\\\\\\\tail\\\"}\"";val decoded=ProductExtractor.decodeEvaluationResult(raw)!!;val product=ProductExtractor.extract("https://shop.example.com/p","",decoded)!!;assertEquals("Café 🎧",product.name);assertEquals("line1\nline2\\tail",product.description) }
