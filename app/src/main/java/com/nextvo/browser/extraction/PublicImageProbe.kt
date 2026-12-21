@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import com.nextvo.browser.browser.NavigationPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -17,9 +19,10 @@ data class PublicImageResult(val bitmap: Bitmap?, val error: String?)
 object PublicImageProbe {
     private const val MAX_BYTES = 6 * 1024 * 1024
     private const val MAX_REDIRECTS = 4
+    private val networkSlots = Semaphore(4)
 
     suspend fun load(rawUrl: String): PublicImageResult = withContext(Dispatchers.IO) {
-        fetch(rawUrl)
+        networkSlots.withPermit { fetch(rawUrl) }
     }
 
     internal fun classifyResponse(status: Int, contentType: String?, contentLength: Long): String? = when {
