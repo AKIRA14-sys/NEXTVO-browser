@@ -42,6 +42,25 @@ jobs:
           if [[ -f gradle-check.log ]]; then
             grep -E '(^e: | error:|^FAILURE:|What went wrong:|Execution failed for task|Unresolved reference|Could not resolve|Could not find|No matching|daemon has terminated)' gradle-check.log | tail -35 | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          reports = glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          failures = []
+          for path in reports:
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  issue = case.find('failure')
+                  if issue is None:
+                      issue = case.find('error')
+                  if issue is not None:
+                      failures.append(f"{case.get('classname')}.{case.get('name')}: {(issue.get('message') or issue.text or 'failed').strip()[:500]}")
+          if failures:
+              for failure in failures:
+                  print(f'::error::{failure}')
+                  print(failure, file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))
+          elif not reports and '${{ steps.checks.outcome }}' != 'success':
+              print('No JUnit XML was produced; inspect gradle-check.log in nextvo-test-diagnostics artifact.', file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))
+          PY
       - name: Upload unit-test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
