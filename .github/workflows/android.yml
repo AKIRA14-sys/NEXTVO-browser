@@ -25,6 +25,9 @@ jobs:
         run: |
           yes | sdkmanager --licenses
           sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            sdkmanager --install 'emulator' 'system-images;android-35;google_apis;x86_64'
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -34,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle testDebugUnitTest lintDebug --stacktrace 2>&1 | tee gradle-check.log
+          gradle --no-daemon --max-workers=2 testDebugUnitTest lintDebug --stacktrace 2>&1 | tee gradle-check.log
       - name: Surface build diagnostics
         if: always()
         shell: bash
@@ -42,9 +45,56 @@ jobs:
           if [[ -f gradle-check.log ]]; then
             grep -E '(^e: | error:|^FAILURE:|What went wrong:|Execution failed for task|Unresolved reference|Could not resolve|Could not find|No matching|daemon has terminated)' gradle-check.log | tail -35 | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          reports = glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          failures = []
+          for path in reports:
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  issue = case.find('failure')
+                  if issue is None:
+                      issue = case.find('error')
+                  if issue is not None:
+                      detail = (issue.get('message') or 'failed') + '\\n' + (issue.text or '')
+                      failures.append(f"{case.get('classname')}.{case.get('name')}: {detail.strip()[:1600]}")
+          if failures:
+              for failure in failures:
+                  print(f'::error::{failure.replace(chr(10), " | ")}')
+                  print(failure, file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))
+          elif not reports and '${{ steps.checks.outcome }}' != 'success':
+              print('No JUnit XML was produced; inspect gradle-check.log in nextvo-test-diagnostics artifact.', file=open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a'))
+          PY
+      - name: Upload unit-test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextvo-test-diagnostics
+          path: |
+            gradle-check.log
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Build debug APK
         id: build_apk
         run: gradle assembleDebug
+      - name: Run Android emulator smoke test
+        if: github.event_name == 'workflow_dispatch'
+        id: emulator_test
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          disable-animations: true
+          script: gradle connectedDebugAndroidTest
+      - name: Report emulator smoke-test limitation
+        if: always() && github.event_name == 'workflow_dispatch' && steps.emulator_test.outcome != 'success'
+        run: echo '::warning::Emulator smoke test did not complete; this is not a real-device test. Unit tests, lint, and APK build results are reported separately.'
       - uses: actions/upload-artifact@v4
         with:
           name: nextvo-product-browser-debug-apk
@@ -55,7 +105,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ "${{ steps.checks.conclusion }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
-            echo "Unit tests/lint or APK build did not pass. See diagnostics above."
+          if [[ "${{ steps.checks.outcome }}" != "success" || "${{ steps.build_apk.outcome }}" != "success" ]]; then
+            echo "Unit tests/lint or APK build did not pass. See diagnostics artifact and step output."
             exit 1
           fi

@@ -2,6 +2,8 @@ package com.nextvo.browser.extraction
 
 import android.net.Uri
 import com.nextvo.browser.data.ProductEntity
+import com.nextvo.browser.browser.NavigationDecision
+import com.nextvo.browser.browser.NavigationPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -22,6 +24,8 @@ data class ExtractedProduct(
     val category: String = "",
     val availability: String = "",
     val seller: String = "",
+    val rating: String = "",
+    val reviewCount: String = "",
     val features: List<String> = emptyList(),
     val specifications: Map<String, String> = emptyMap(),
     val variants: List<JSONObject> = emptyList(),
@@ -32,9 +36,7 @@ data class ExtractedProduct(
 
 object ProductExtractor {
     fun decodeEvaluationResult(raw: String): String? = runCatching { when(val value=JSONTokener(raw).nextValue()){is String->value;is JSONObject->value.toString();else->null} }.getOrNull()
-    fun validHttpUrl(raw: String): Boolean = runCatching {
-        val u = Uri.parse(raw); (u.scheme.equals("https", true) || u.scheme.equals("http", true)) && !u.host.isNullOrBlank() && u.userInfo.isNullOrEmpty()
-    }.getOrDefault(false)
+    fun validHttpUrl(raw: String): Boolean = NavigationPolicy.classify(raw) is NavigationDecision.Web
 
     /** `pageData` is decoded JSON text returned by JSONTokener from evaluateJavascript. */
     fun extract(url: String, pageTitle: String, pageData: String): ExtractedProduct? {
@@ -44,8 +46,8 @@ object ProductExtractor {
         val name = first(root, "name", "title").ifBlank { pageTitle.trim() }
         if (name.isBlank()) return null
         val images = strings(root.opt("images")) + listOf(first(root, "image")).filter(String::isNotBlank)
-        val validImages = images.mapNotNull(::safeMediaUrl).distinct()
-        val videos = strings(root.opt("videos")).mapNotNull(::safeMediaUrl).distinct()
+        val validImages = images.mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(16)
+        val videos = strings(root.opt("videos")).mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(8)
         val specs = root.optJSONObject("specifications")?.let { obj -> obj.keys().asSequence().mapNotNull { key -> obj.optString(key).takeIf(String::isNotBlank)?.let { key to it } }.toMap() }.orEmpty()
         val features = strings(root.opt("features")).distinct()
         val variants = root.optJSONArray("variants")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty()
@@ -59,7 +61,7 @@ object ProductExtractor {
             if (first(root, "sku").isBlank()) add("SKU not found")
         }
         val quality = 35 + (if (root.optBoolean("jsonLd")) 30 else 0) + (if (price.isNotBlank()) 10 else 0) + (if (validImages.isNotEmpty()) 10 else 0) + (if (first(root,"description").isNotBlank()) 10 else 0)
-        return ExtractedProduct(name=name.take(300), description=first(root,"description").take(4000), image=validImages.firstOrNull().orEmpty(), images=validImages.take(16), videos=videos.take(8), price=price.take(100), originalPrice=first(root,"originalPrice").take(100), currency=currency.take(12), brand=first(root,"brand").take(150), sku=first(root,"sku").take(150), category=first(root,"category").take(150), availability=first(root,"availability").take(100), seller=first(root,"seller").take(150), features=features.take(40), specifications=specs, variants=variants.take(40), method=sourceMethod, confidence=quality.coerceAtMost(95), warnings=warnings)
+        return ExtractedProduct(name=name.take(300), description=first(root,"description").take(4000), image=validImages.firstOrNull().orEmpty(), images=validImages.take(16), videos=videos.take(8), price=price.take(100), originalPrice=first(root,"originalPrice").take(100), currency=currency.take(12), brand=first(root,"brand").take(150), sku=first(root,"sku").take(150), category=first(root,"category").take(150), availability=first(root,"availability").take(100), seller=first(root,"seller").take(150), rating=first(root,"rating").take(40), reviewCount=first(root,"reviewCount").take(40), features=features.take(40), specifications=specs, variants=variants.take(40), method=sourceMethod, confidence=quality.coerceAtMost(95), warnings=warnings)
     }
 
     fun toEntity(url: String, product: ExtractedProduct): ProductEntity = ProductEntity(
@@ -68,7 +70,7 @@ object ProductExtractor {
         extractionMethod=product.method, confidence=product.confidence, originalPrice=product.originalPrice, sku=product.sku,
         brand=product.brand, availability=product.availability, seller=product.seller, category=product.category,
         galleryImagesJson=JSONArray(product.images).toString(), videosJson=JSONArray(product.videos).toString(),
-        featuresJson=JSONArray(product.features).toString(), specificationsJson=JSONObject(product.specifications).toString(),
+        rating=product.rating, reviewCount=product.reviewCount, featuresJson=JSONArray(product.features).toString(), specificationsJson=JSONObject(product.specifications).toString(),
         variantsJson=JSONArray(product.variants).toString()
     )
 
@@ -80,5 +82,17 @@ object ProductExtractor {
         when(raw){ is String -> raw.trim().takeIf(String::isNotEmpty); is Number -> raw.toString(); is JSONObject -> raw.optString("name").takeIf(String::isNotBlank); is JSONArray -> raw.opt(0)?.toString()?.takeIf(String::isNotBlank); else -> null }
     }.orEmpty()
     private fun strings(value: Any?): List<String> = when(value){ is JSONArray -> (0 until value.length()).mapNotNull { i -> when(val v=value.opt(i)){ is String->v.trim().takeIf(String::isNotEmpty); is JSONObject->v.optString("contentUrl").ifBlank{v.optString("url")}.takeIf(String::isNotBlank); else->null } }; is String->listOf(value.trim()).filter(String::isNotEmpty); else->emptyList() }
-    private fun safeMediaUrl(raw:String):String? = raw.takeIf(::validHttpUrl)
+    private fun safeMediaUrl(raw:String):String? {
+        val value = raw.trim()
+        if (!validHttpUrl(value) || value.length > 2048 || value.any { it.isWhitespace() || it.code < 0x20 }) return null
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (uri.host.isNullOrBlank() || uri.rawUserInfo != null) return null
+        val host = uri.host.lowercase().trimEnd('.')
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) return null
+        return runCatching { uri.normalize().toASCIIString() }.getOrNull()
+    }
+    private fun mediaIdentity(value: String): String = runCatching {
+        val uri=java.net.URI(value)
+        "${uri.scheme.orEmpty().lowercase()}://${uri.rawAuthority.orEmpty().lowercase()}${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
+    }.getOrDefault(value)
 }
