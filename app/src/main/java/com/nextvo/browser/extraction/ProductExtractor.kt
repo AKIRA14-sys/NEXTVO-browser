@@ -42,34 +42,80 @@ object ProductExtractor {
     fun extract(url: String, pageTitle: String, pageData: String): ExtractedProduct? {
         if (!validHttpUrl(url)) return null
         val root = runCatching { JSONObject(pageData) }.getOrNull() ?: return null
+
         val name = first(root, "name", "title").ifBlank { pageTitle.trim() }
-        val price = first(root, "price")
         val images = strings(root.opt("images")) + listOf(first(root, "image")).filter(String::isNotBlank)
         val validImages = images.mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(16)
-        val hasJsonLdProduct = root.optBoolean("jsonLd")
+        val price = first(root, "price")
+        val hasJsonLd = root.optBoolean("jsonLd")
+        val hasCandidateFlag = root.optBoolean("productCandidate")
 
-        // Keep generic home/search/category pages out, even when their page title is non-empty.
-        if (isClearlyNonProductPage(url, pageTitle, root) && !hasJsonLdProduct) return null
+        // A recognizable landing/search/listing route is not a product detail page.
+        if (isClearlyNonProductPage(url, pageTitle, root)) return null
 
-        // A partial extraction is useful when any real product field was exposed. A layout
-        // candidate flag alone is not sufficient evidence, but JSON-LD Product is.
-        if (!hasJsonLdProduct && name.isBlank() && price.isBlank() && validImages.isEmpty()) return null
+        // Accept useful partial data while rejecting empty pages and candidate-only false positives.
+        val hasStrongSignal = name.isNotBlank() || price.isNotBlank() || validImages.isNotEmpty() || hasJsonLd
+        if (!hasStrongSignal && !hasCandidateFlag) return null
+        if (name.isBlank() && validImages.isEmpty() && price.isBlank()) return null
 
         val videos = strings(root.opt("videos")).mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(8)
-        val specs = root.optJSONObject("specifications")?.let { obj -> obj.keys().asSequence().mapNotNull { key -> obj.optString(key).takeIf(String::isNotBlank)?.let { key to it } }.toMap() }.orEmpty()
-        val features = strings(root.opt("features")).distinct()
-        val variants = root.optJSONArray("variants")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty()
-        val sourceMethod = first(root, "method").ifBlank { if (hasJsonLdProduct) "JSON-LD Product" else "Open Graph / accessible page metadata" }
-        val currency = first(root, "currency").uppercase()
-        val warnings = buildList {
-            if (name.isBlank()) add("Product name not found")
-            if (price.isBlank()) add("Price not found")
-            if (validImages.isEmpty()) add("No images found")
-            if (first(root, "description").isBlank()) add("Description not found")
-            if (first(root, "sku").isBlank()) add("SKU not found")
+        val specs = root.optJSONObject("specifications")?.let { obj ->
+            obj.keys().asSequence().mapNotNull { key ->
+                obj.optString(key).takeIf(String::isNotBlank)?.let { key to it }
+            }.toMap()
+        } ?: emptyMap()
+
+        val features = strings(root.opt("features")).take(40)
+        val variants = mutableListOf<JSONObject>()
+        root.optJSONArray("variants")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { variants.add(it) }
+            }
         }
-        val quality = 35 + (if (hasJsonLdProduct) 30 else 0) + (if (price.isNotBlank()) 10 else 0) + (if (validImages.isNotEmpty()) 10 else 0) + (if (first(root,"description").isNotBlank()) 10 else 0)
-        return ExtractedProduct(name=name.take(300), description=first(root,"description").take(4000), image=validImages.firstOrNull().orEmpty(), images=validImages.take(16), videos=videos.take(8), price=price.take(100), originalPrice=first(root,"originalPrice").take(100), currency=currency.take(12), brand=first(root,"brand").take(150), sku=first(root,"sku").take(150), category=first(root,"category").take(150), availability=first(root,"availability").take(100), seller=first(root,"seller").take(150), rating=first(root,"rating").take(40), reviewCount=first(root,"reviewCount").take(40), features=features.take(40), specifications=specs, variants=variants.take(40), method=sourceMethod, confidence=quality.coerceAtMost(95), warnings=warnings)
+
+        val warnings = mutableListOf<String>()
+        if (price.isBlank()) warnings.add("Price not found on this page")
+        if (validImages.isEmpty()) warnings.add("No usable product images found")
+        if (first(root, "description").isBlank()) warnings.add("Description not found")
+        if (variants.isEmpty()) warnings.add("Product variants not detected")
+
+        val confidence = when {
+            hasJsonLd && price.isNotBlank() && validImages.isNotEmpty() -> 85
+            hasJsonLd || (price.isNotBlank() && validImages.isNotEmpty()) -> 70
+            price.isNotBlank() || validImages.isNotEmpty() -> 55
+            name.isNotBlank() -> 40
+            else -> 25
+        }
+
+        val method = when {
+            hasJsonLd -> "JSON-LD Product"
+            hasCandidateFlag -> "Page product signals"
+            else -> "Partial page metadata"
+        }
+
+        return ExtractedProduct(
+            name = name.ifBlank { "Untitled product" },
+            description = first(root, "description"),
+            image = validImages.firstOrNull().orEmpty(),
+            images = validImages,
+            videos = videos,
+            price = price,
+            originalPrice = first(root, "originalPrice"),
+            currency = first(root, "currency"),
+            brand = first(root, "brand"),
+            sku = first(root, "sku"),
+            category = first(root, "category"),
+            availability = first(root, "availability"),
+            seller = first(root, "seller"),
+            rating = first(root, "rating"),
+            reviewCount = first(root, "reviewCount"),
+            features = features,
+            specifications = specs,
+            variants = variants,
+            method = method,
+            confidence = confidence,
+            warnings = warnings
+        )
     }
 
     fun toEntity(url: String, product: ExtractedProduct): ProductEntity = ProductEntity(
