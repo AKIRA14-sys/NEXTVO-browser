@@ -20,4 +20,37 @@ class ProductExtractorTest {
     }
     @Test fun decodesWebViewEvaluationJsonStringWithoutLosingUnicodeOrEscapes() { val raw="\"{\\\"productCandidate\\\":true,\\\"name\\\":\\\"Caf\\\\u00e9 \\uD83C\\uDFA7\\\",\\\"description\\\":\\\"line1\\\\nline2\\\\\\\\tail\\\"}\"";val decoded=ProductExtractor.decodeEvaluationResult(raw)!!;val product=ProductExtractor.extract("https://shop.example.com/p","",decoded)!!;assertEquals("Café 🎧",product.name);assertEquals("line1\nline2\\tail",product.description) }
     @Test fun invalidMediaUrlsAreRemovedAndDuplicatesCollapsed() { val p=ProductExtractor.extract("https://shop.example.com/p","Item","""{"productCandidate":true,"name":"Item","images":["javascript:alert(1)","https://cdn.example.com/a.jpg","https://cdn.example.com/a.jpg#gallery"],"videos":["file:///private/movie.mp4","javascript:alert(1)","https://cdn.example.com/demo.mp4"]}""")!!;assertEquals(listOf("https://cdn.example.com/a.jpg"),p.images);assertEquals(listOf("https://cdn.example.com/demo.mp4"),p.videos) }
+
+    @Test fun extractsPartialProductFromTitleWithoutCandidateFlag() {
+        val product = ProductExtractor.extract("https://shop.example.com/item/123", "Ceramic travel mug", """{"productCandidate":false}""")!!
+        assertEquals("Ceramic travel mug", product.name)
+        assertEquals("", product.price)
+        assertEquals("", product.availability)
+        assertTrue(product.warnings.contains("Price not found"))
+        assertTrue(product.warnings.contains("No images found"))
+    }
+
+    @Test fun extractsPartialProductFromPriceOrValidImageWithoutCandidateFlag() {
+        val priceOnly = ProductExtractor.extract("https://shop.example.com/item/123", "", """{"price":"18.50"}""")!!
+        assertEquals("18.50", priceOnly.price)
+        assertEquals("", priceOnly.name)
+        assertTrue(priceOnly.warnings.contains("Product name not found"))
+
+        val imageOnly = ProductExtractor.extract("https://shop.example.com/item/123", "", """{"image":"https://cdn.example.com/item.jpg"}""")!!
+        assertEquals("https://cdn.example.com/item.jpg", imageOnly.image)
+        assertTrue(imageOnly.warnings.contains("Price not found"))
+    }
+
+    @Test fun rejectsHomepageSearchAndCategoryPagesEvenWhenTheyHaveTitles() {
+        assertNull(ProductExtractor.extract("https://shop.example.com/", "Store home", """{"name":"Store home"}"""))
+        assertNull(ProductExtractor.extract("https://shop.example.com/search?q=mug", "Search results for mug", """{"name":"Search results for mug"}"""))
+        assertNull(ProductExtractor.extract("https://shop.example.com/category/mugs", "Mugs", """{"name":"Mugs"}"""))
+    }
+
+    @Test fun jsonLdProductCanSucceedWithIncompleteFields() {
+        val product = ProductExtractor.extract("https://shop.example.com/item/123", "", """{"jsonLd":true}""")!!
+        assertEquals("", product.name)
+        assertTrue(product.warnings.contains("Product name not found"))
+        assertTrue(product.warnings.contains("Price not found"))
+    }
 }

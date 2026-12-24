@@ -42,25 +42,33 @@ object ProductExtractor {
     fun extract(url: String, pageTitle: String, pageData: String): ExtractedProduct? {
         if (!validHttpUrl(url)) return null
         val root = runCatching { JSONObject(pageData) }.getOrNull() ?: return null
-        if (!root.optBoolean("productCandidate") && !root.optBoolean("jsonLd")) return null
         val name = first(root, "name", "title").ifBlank { pageTitle.trim() }
-        if (name.isBlank()) return null
+        val price = first(root, "price")
         val images = strings(root.opt("images")) + listOf(first(root, "image")).filter(String::isNotBlank)
         val validImages = images.mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(16)
+        val hasJsonLdProduct = root.optBoolean("jsonLd")
+
+        // Keep generic home/search/category pages out, even when their page title is non-empty.
+        if (isClearlyNonProductPage(url, pageTitle, root) && !hasJsonLdProduct) return null
+
+        // A partial extraction is useful when any real product field was exposed. A layout
+        // candidate flag alone is not sufficient evidence, but JSON-LD Product is.
+        if (!hasJsonLdProduct && name.isBlank() && price.isBlank() && validImages.isEmpty()) return null
+
         val videos = strings(root.opt("videos")).mapNotNull(::safeMediaUrl).distinctBy(::mediaIdentity).take(8)
         val specs = root.optJSONObject("specifications")?.let { obj -> obj.keys().asSequence().mapNotNull { key -> obj.optString(key).takeIf(String::isNotBlank)?.let { key to it } }.toMap() }.orEmpty()
         val features = strings(root.opt("features")).distinct()
         val variants = root.optJSONArray("variants")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty()
-        val sourceMethod = first(root, "method").ifBlank { if (root.optBoolean("jsonLd")) "JSON-LD Product" else "Open Graph / accessible page metadata" }
-        val price = first(root, "price")
+        val sourceMethod = first(root, "method").ifBlank { if (hasJsonLdProduct) "JSON-LD Product" else "Open Graph / accessible page metadata" }
         val currency = first(root, "currency").uppercase()
         val warnings = buildList {
+            if (name.isBlank()) add("Product name not found")
             if (price.isBlank()) add("Price not found")
-            if (validImages.isEmpty()) add("Product image not found")
+            if (validImages.isEmpty()) add("No images found")
             if (first(root, "description").isBlank()) add("Description not found")
             if (first(root, "sku").isBlank()) add("SKU not found")
         }
-        val quality = 35 + (if (root.optBoolean("jsonLd")) 30 else 0) + (if (price.isNotBlank()) 10 else 0) + (if (validImages.isNotEmpty()) 10 else 0) + (if (first(root,"description").isNotBlank()) 10 else 0)
+        val quality = 35 + (if (hasJsonLdProduct) 30 else 0) + (if (price.isNotBlank()) 10 else 0) + (if (validImages.isNotEmpty()) 10 else 0) + (if (first(root,"description").isNotBlank()) 10 else 0)
         return ExtractedProduct(name=name.take(300), description=first(root,"description").take(4000), image=validImages.firstOrNull().orEmpty(), images=validImages.take(16), videos=videos.take(8), price=price.take(100), originalPrice=first(root,"originalPrice").take(100), currency=currency.take(12), brand=first(root,"brand").take(150), sku=first(root,"sku").take(150), category=first(root,"category").take(150), availability=first(root,"availability").take(100), seller=first(root,"seller").take(150), rating=first(root,"rating").take(40), reviewCount=first(root,"reviewCount").take(40), features=features.take(40), specifications=specs, variants=variants.take(40), method=sourceMethod, confidence=quality.coerceAtMost(95), warnings=warnings)
     }
 
@@ -76,6 +84,22 @@ object ProductExtractor {
 
     /** Compatibility convenience for simple callers; malformed or title-less pages fail visibly. */
     fun fromPage(url: String, title: String, metadata: String): ProductEntity? = extract(url,title,metadata)?.let { toEntity(url,it) }
+
+    /** Reject routes and page labels that strongly indicate a browse/search landing page. */
+    private fun isClearlyNonProductPage(url: String, pageTitle: String, root: JSONObject): Boolean {
+        if (root.optBoolean("isHomepage") || root.optBoolean("isSearchResults") || root.optBoolean("isCategoryListing")) return true
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val path = uri.path.orEmpty().trimEnd('/').lowercase()
+        val isHomepage = path.isBlank()
+        val listingSegment = path.split('/').any { segment ->
+            segment in setOf("search", "category", "categories", "collection", "collections", "catalog", "catalogue", "listing", "listings")
+        }
+        val query = uri.rawQuery.orEmpty().lowercase()
+        val isSearchQuery = Regex("(?:^|&)(q|query|search|keyword|keywords)=").containsMatchIn(query)
+        val label = "$pageTitle ${first(root, "name", "title")}".lowercase()
+        val landingTitle = Regex("^(search results?|category listing|categories|shop all|all products|product listing)(?:\\b|\\s)").containsMatchIn(label.trim())
+        return isHomepage || listingSegment || isSearchQuery || landingTitle
+    }
 
     private fun first(obj: JSONObject, vararg names: String): String = names.firstNotNullOfOrNull { key ->
         val raw=obj.opt(key)
