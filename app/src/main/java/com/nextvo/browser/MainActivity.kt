@@ -33,13 +33,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import com.nextvo.browser.data.*
 import com.nextvo.browser.extraction.ProductExtractor
+import com.nextvo.browser.extraction.PageReadiness
 import com.nextvo.browser.extraction.PublicImageProbe
 import com.nextvo.browser.extraction.EXTRACT_JS
 import com.nextvo.browser.browser.NavigationDecision
 import com.nextvo.browser.browser.NavigationPolicy
 import com.nextvo.browser.admin.HandoffDraftBuilder
 import com.nextvo.browser.admin.AndroidShareContract
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import org.json.JSONObject
 import java.util.UUID
 
@@ -81,6 +88,11 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     val activeTab=tabs.firstOrNull{it.id==selectedTabId} ?: tabs.first()
     BackHandler(enabled=section=="Browser"&&activeTab.canGoBack){activeTab.view?.goBack()}
     var products by remember { mutableStateOf(emptyList<ProductEntity>()) }; var bookmarks by remember { mutableStateOf(emptyList<BookmarkEntity>()) }; var visits by remember { mutableStateOf(emptyList<VisitEntity>()) }; var message by remember { mutableStateOf("") }
+    var extractStatus by remember { mutableStateOf("") }
+    var extractJob by remember { mutableStateOf<Job?>(null) }
+    var extractRequestToken by remember { mutableLongStateOf(0L) }
+    var extractRequestTabId by remember { mutableStateOf<Int?>(null) }
+    var extractRequestUrl by remember { mutableStateOf("") }
     val context = LocalContext.current
     LaunchedEffect(Unit) { db.products().observeAll().collect { products = it } }
     LaunchedEffect(Unit) { db.bookmarks().observeAll().collect { bookmarks = it } }
@@ -95,6 +107,14 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
             tabs.toList().forEach { tab -> tab.view?.let { view -> runCatching { view.stopLoading();(view.parent as? android.view.ViewGroup)?.removeView(view);view.destroy() } };tab.view=null }
         }
     }
+    fun cancelExtraction() {
+        extractRequestToken++
+        extractJob?.cancel()
+        extractJob=null
+        extractStatus=""
+        extractRequestTabId=null
+        extractRequestUrl=""
+    }
     fun releaseTabView(tab: BrowserTabState, preserveState: Boolean) {
         val view=tab.view ?: return
         if (preserveState) tab.savedWebState=runCatching{Bundle().also{view.saveState(it)}}.getOrNull()
@@ -103,6 +123,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     }
     fun selectTab(tab: BrowserTabState) {
         if(tab.id==selectedTabId)return
+        cancelExtraction()
         releaseTabView(activeTab,true)
         selectedTabId=tab.id
         url=tab.url
@@ -112,8 +133,9 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     fun interceptNonWebUrl(raw: String, tab: BrowserTabState = activeTab, target: WebView? = tab.view) {
         when (val decision = NavigationPolicy.classify(raw)) {
             is NavigationDecision.Web -> Unit
-            is NavigationDecision.Blocked -> { target?.stopLoading(); tab.error = decision.reason }
+            is NavigationDecision.Blocked -> { if(extractRequestTabId==tab.id)cancelExtraction();target?.stopLoading();tab.error=decision.reason }
             is NavigationDecision.AppLink -> {
+                if(extractRequestTabId==tab.id)cancelExtraction()
                 target?.stopLoading()
                 if (decision.scheme == "intent") {
                     val fallback = safeIntentWebFallback(raw)
@@ -133,6 +155,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
     fun navigate(raw: String, tab: BrowserTabState = activeTab) {
         val input = raw.trim()
         if (input.isBlank()) return
+        cancelExtraction()
         val destination = if (NavigationPolicy.hasExplicitScheme(input)) input else if (input.contains('.') && !input.contains(' ')) "https://$input" else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
         when (val decision = NavigationPolicy.classify(destination)) {
             is NavigationDecision.Web -> {
@@ -148,14 +171,75 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
         val view=tab.view
         if(view==null){message="Browser page is not ready. Wait for the page to load, then retry extraction.";return}
         if(tab.isLoading){message="Wait for the current page to finish loading before extracting so the source URL and page data match.";return}
-        val sourceUrl=tab.url
+
+        cancelExtraction()
+        extractStatus="Waiting for product information..."
+        message=""
+        val requestTabId=tab.id
+        val requestUrl=tab.url
         val sourceTitle=tab.title.ifBlank{view.title.orEmpty()}
-        view.evaluateJavascript(EXTRACT_JS){raw->
-            if(tabs.none{it.id==tab.id})return@evaluateJavascript
-            val decoded=ProductExtractor.decodeEvaluationResult(raw)
-            val extracted=decoded?.let{ProductExtractor.extract(sourceUrl,sourceTitle,it)}
-            if(extracted==null)message="No product could be verified on this page. Check that this is a product detail page and that its information is visible in your current session."
-            else {product=ProductExtractor.toEntity(sourceUrl,extracted);message=""}
+        val requestToken=extractRequestToken
+        extractRequestTabId=requestTabId
+        extractRequestUrl=requestUrl
+        val scope=(context as? ComponentActivity)?.lifecycleScope
+        if(scope==null){cancelExtraction();message="Could not start product extraction. Retry from the browser.";return}
+
+        extractJob=scope.launch {
+            try {
+                val stepMs=450L
+                val ready=withTimeoutOrNull(5500L) {
+                    while(isActive) {
+                        val current=tabs.firstOrNull{it.id==requestTabId}
+                        if(current==null||selectedTabId!=requestTabId||current.url!=requestUrl||current.view!==view) {
+                            return@withTimeoutOrNull false
+                        }
+                        if(current.isLoading) {
+                            delay(stepMs)
+                            continue
+                        }
+                        val snapshot=suspendCancellableCoroutine<PageReadiness.Snapshot>{cont->
+                            view.evaluateJavascript(PageReadiness.CHECK_JS){raw->
+                                if(cont.isActive)cont.resume(PageReadiness.parse(raw))
+                            }
+                        }
+                        if(snapshot.ready)return@withTimeoutOrNull true
+                        delay(stepMs)
+                        if(extractRequestToken==requestToken)extractStatus="Waiting for product information..."
+                    }
+                    false
+                } ?: false
+
+                if(!isActive)return@launch
+                val current=tabs.firstOrNull{it.id==requestTabId}
+                if(current==null||selectedTabId!=requestTabId||current.url!=requestUrl||current.view!==view||current.isLoading)return@launch
+
+                extractStatus=if(ready)"Extracting product..." else "Extracting with available page data..."
+                val rawResult=suspendCancellableCoroutine<String?>{cont->
+                    view.evaluateJavascript(EXTRACT_JS){raw->
+                        if(cont.isActive)cont.resume(raw)
+                    }
+                }
+                if(!isActive)return@launch
+                val stillSame=tabs.any{it.id==requestTabId&&it.url==requestUrl&&it.view===view}&&selectedTabId==requestTabId
+                if(!stillSame)return@launch
+
+                val decoded=ProductExtractor.decodeEvaluationResult(rawResult.orEmpty())
+                val extracted=decoded?.let{ProductExtractor.extract(requestUrl,sourceTitle,it)}
+                if(extracted==null){
+                    message="No product could be verified on this page. Check that this is a product detail page and that its information is visible in your current session."
+                    product=null
+                } else {
+                    product=ProductExtractor.toEntity(requestUrl,extracted)
+                    message=""
+                }
+            } finally {
+                if(extractRequestToken==requestToken){
+                    extractStatus=""
+                    extractJob=null
+                    extractRequestTabId=null
+                    extractRequestUrl=""
+                }
+            }
         }
     }
     fun openMarketplaceApp() {
@@ -188,6 +272,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                         IconButton(onClick={ navigate(address.ifBlank{url});address="" }){Icon(Icons.Default.ArrowForward,null,tint=Mint)}
                     }
                     LinearProgressIndicator(progress={activeTab.progress/100f},  modifier=Modifier.fillMaxWidth().height(2.dp), color=Mint, trackColor=Ink)
+                    if(extractStatus.isNotBlank()) Text(extractStatus,color=Muted,fontSize=12.sp,modifier=Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=4.dp))
                     if (activeTab.pendingAppLink != null || activeTab.error.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=14.dp, vertical=5.dp).background(Panel, RoundedCornerShape(12.dp)).padding(8.dp), verticalAlignment=Alignment.CenterVertically) {
                         Text(activeTab.error.ifBlank { "${activeTab.pendingAppLink?.marketplace ?: "External"} app link intercepted. Your current page was kept." }, Modifier.weight(1f), color=Muted, fontSize=11.sp)
                         activeTab.pendingAppLink?.let { TextButton(onClick={openMarketplaceApp()}) { Text("OPEN APP",color=Mint) } }
@@ -221,7 +306,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                                     is NavigationDecision.Web->false
                                     else->{interceptNonWebUrl(destination,activeTab,v);true}
                                 }
-                                override fun onPageStarted(v:WebView,u:String?,favicon:android.graphics.Bitmap?){activeTab.isLoading=true;activeTab.progress=5;activeTab.pendingAppLink=null;activeTab.restoringAfterFailure=false;syncTabHistory(v)}
+                                override fun onPageStarted(v:WebView,u:String?,favicon:android.graphics.Bitmap?){if(extractRequestTabId==activeTab.id)cancelExtraction();activeTab.isLoading=true;activeTab.progress=5;activeTab.pendingAppLink=null;activeTab.restoringAfterFailure=false;syncTabHistory(v)}
                                 override fun onPageFinished(v:WebView,u:String?){
                                     activeTab.isLoading=false;activeTab.progress=100
                                     val committed=u?.let{NavigationPolicy.classify(it) as? NavigationDecision.Web}?.url
@@ -234,8 +319,9 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                                 override fun onReceivedHttpError(v:WebView,request:WebResourceRequest,errorResponse:WebResourceResponse){
                                     if(request.isForMainFrame&&errorResponse.statusCode>=400){activeTab.isLoading=false;activeTab.error="Page returned HTTP ${errorResponse.statusCode}. Kept the last valid page URL.";val committed=activeTab.url;if(committed.isNotBlank()&&committed!=request.url.toString()&&!activeTab.restoringAfterFailure){activeTab.restoringAfterFailure=true;activeTab.pendingUrl="";v.post{runCatching{v.stopLoading();v.loadUrl(committed)}}}}
                                 }
-                                override fun doUpdateVisitedHistory(v:WebView,u:String?,isReload:Boolean){syncTabHistory(v);u?.let{if(!activeTab.isLoading&&NavigationPolicy.classify(it)is NavigationDecision.Web){activeTab.url=it;if(activeTab.id==selectedTabId)url=it}}}
+                                override fun doUpdateVisitedHistory(v:WebView,u:String?,isReload:Boolean){syncTabHistory(v);u?.let{if(extractRequestTabId==activeTab.id&&it!=extractRequestUrl)cancelExtraction();if(!activeTab.isLoading&&NavigationPolicy.classify(it)is NavigationDecision.Web){activeTab.url=it;if(activeTab.id==selectedTabId)url=it}}}
                                 override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean{
+                                    if(extractRequestTabId==activeTab.id)cancelExtraction()
                                     runCatching{v.stopLoading();(v.parent as? android.view.ViewGroup)?.removeView(v);v.destroy()}
                                     activeTab.view=null;activeTab.savedWebState=null;activeTab.isLoading=false;activeTab.progress=0
                                     activeTab.error=if(detail.didCrash())"This page's renderer crashed. Reopening the tab at its last valid page." else "Android reclaimed this page renderer. Reopening the tab at its last valid page."
@@ -305,6 +391,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                                 Text(tab.url, color = if (tab.id == selectedTabId) Mint else Color.White, maxLines = 1)
                             }
                             TextButton(onClick = {
+                                if(extractRequestTabId==tab.id)cancelExtraction()
                                 val wasSelected=selectedTabId==tab.id
                                 releaseTabView(tab,false)
                                 tab.savedWebState=null
