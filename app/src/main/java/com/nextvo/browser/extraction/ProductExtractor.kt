@@ -157,6 +157,7 @@ object ProductExtractor {
         if (!validHttpUrl(value) || value.length > 2048 || value.any { it.isWhitespace() || it.code < 0x20 }) return null
         val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
         if (uri.host.isNullOrBlank() || uri.rawUserInfo != null) return null
+        if (uri.rawPath.orEmpty().split('/').any { it.equals("null", ignoreCase = true) || it.equals("undefined", ignoreCase = true) }) return null
         val host = uri.host.lowercase().trimEnd('.')
         if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) return null
         return runCatching { uri.normalize().toASCIIString() }.getOrNull()

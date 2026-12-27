@@ -18,6 +18,11 @@ internal object PageReadiness {
         var hasPrice = !!(priceMeta && String(priceMeta).trim()) || !!(priceNode && (priceNode.getAttribute('content')||priceNode.textContent||'').trim());
         var img = document.querySelector('meta[property="og:image"],[itemprop="image"],[class*="gallery" i] img,[class*="product-image" i] img');
         var hasImage = !!(img && (img.content || img.currentSrc || img.src));
+        var host = String(location.hostname || '').toLowerCase();
+        var supplierHost = host.indexOf('aliexpress') >= 0 || host.indexOf('alibaba') >= 0;
+        var supplierImage = !!document.querySelector('img[src*="alicdn"],img[data-src*="alicdn"],img[src*="alibaba"],img[data-src*="alibaba"],img[src*="aliimg"],img[data-src*="aliimg"]');
+        var detailData = false;
+        try { detailData = !!(window.detailData && typeof window.detailData === 'object'); } catch (eDetailData) {}
         var ld = false;
         document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){
           try {
@@ -25,11 +30,15 @@ internal object PageReadiness {
             if (t.indexOf('"Product"') >= 0 || t.indexOf("'Product'") >= 0) ld = true;
           } catch (e) {}
         });
+        var productImage = hasImage || supplierImage;
+        var ready = supplierHost
+          ? !!(title && (hasPrice || supplierImage || detailData))
+          : !!(title && (hasPrice || hasImage || ld));
         return JSON.stringify({
-          ready: !!(title && (hasPrice || hasImage || ld)),
+          ready: ready,
           title: title.slice(0,120),
           hasPrice: !!hasPrice,
-          hasImage: !!hasImage,
+          hasImage: !!productImage,
           hasJsonLd: !!ld
         });
       } catch (e) {
