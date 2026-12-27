@@ -130,6 +130,25 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
         address=""
         webGeneration++
     }
+    fun openUrlInNewTab(rawUrl: String) {
+        when (val decision = NavigationPolicy.classify(rawUrl)) {
+            is NavigationDecision.Web -> {
+                cancelExtraction()
+                val previousTab=activeTab
+                val newTab=BrowserTabState(nextTabId++,decision.url)
+                tabs.add(newTab)
+                selectTab(newTab)
+                previousTab.error=""
+            }
+            is NavigationDecision.AppLink -> {
+                activeTab.pendingAppLink=decision
+                activeTab.error=""
+            }
+            is NavigationDecision.Blocked -> {
+                activeTab.error=decision.reason
+            }
+        }
+    }
     fun interceptNonWebUrl(raw: String, tab: BrowserTabState = activeTab, target: WebView? = tab.view) {
         when (val decision = NavigationPolicy.classify(raw)) {
             is NavigationDecision.Web -> Unit
@@ -331,7 +350,65 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                             }
                             webChromeClient=object:WebChromeClient(){
                                 override fun onProgressChanged(v:WebView,p:Int){activeTab.progress=p.coerceIn(0,100);syncTabHistory(v)}
-                                override fun onCreateWindow(v:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:android.os.Message?):Boolean{activeTab.error="Pop-up blocked. Open supplier links in this tab to keep navigation safe.";return false}
+                                override fun onCreateWindow(view:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:android.os.Message?):Boolean{
+                                    val popupTab=activeTab
+                                    val fallbackHttps=if(isUserGesture)NavigationPolicy.safeHttpsFallback(view.hitTestResult?.extra) else null
+                                    val transport=resultMsg?.obj as? WebView.WebViewTransport
+                                    if(transport==null){
+                                        if(fallbackHttps!=null)view.post{
+                                            if(popupTab.id==selectedTabId&&popupTab.view===view&&tabs.any{it.id==popupTab.id})navigate(fallbackHttps,popupTab)
+                                        } else popupTab.error="Could not open the extra window safely. Stay on this tab and use the product link in the page."
+                                        return false
+                                    }
+
+                                    var handled=false
+                                    fun destroyTransport(transportView:WebView){
+                                        runCatching{transportView.stopLoading();(transportView.parent as? android.view.ViewGroup)?.removeView(transportView);transportView.destroy()}
+                                    }
+                                    fun handlePopupUrl(transportView:WebView,raw:String){
+                                        if(raw.isBlank()||handled)return
+                                        handled=true
+                                        view.post{
+                                            if(popupTab.id==selectedTabId&&popupTab.view===view&&tabs.any{it.id==popupTab.id}){
+                                                when(val decision=NavigationPolicy.classify(raw)){
+                                                    is NavigationDecision.Web->openUrlInNewTab(decision.url)
+                                                    is NavigationDecision.AppLink->{popupTab.pendingAppLink=decision;popupTab.error=""}
+                                                    is NavigationDecision.Blocked->{popupTab.error=decision.reason}
+                                                }
+                                            }
+                                            destroyTransport(transportView)
+                                        }
+                                    }
+
+                                    val transportWebView=WebView(view.context).apply{
+                                        settings.javaScriptEnabled=true
+                                        settings.domStorageEnabled=false
+                                        settings.allowFileAccess=false
+                                        settings.allowContentAccess=false
+                                        settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        webViewClient=object:WebViewClient(){
+                                            override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest):Boolean{
+                                                handlePopupUrl(v,request.url?.toString().orEmpty())
+                                                return true
+                                            }
+                                            @Suppress("DEPRECATION")
+                                            override fun shouldOverrideUrlLoading(v:WebView,url:String):Boolean{
+                                                handlePopupUrl(v,url)
+                                                return true
+                                            }
+                                        }
+                                    }
+                                    transport.webView=transportWebView
+                                    resultMsg?.sendToTarget()
+                                    view.postDelayed({
+                                        if(!handled){
+                                            handled=true
+                                            if(fallbackHttps!=null&&popupTab.id==selectedTabId&&popupTab.view===view&&tabs.any{it.id==popupTab.id})navigate(fallbackHttps,popupTab)
+                                            destroyTransport(transportWebView)
+                                        }
+                                    },2000L)
+                                    return true
+                                }
                             }
                             activeTab.view=this
                             val saved=activeTab.savedWebState;activeTab.savedWebState=null
