@@ -47,6 +47,231 @@ internal const val EXTRACT_JS = """(function () {
     return element ? String(element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim() : '';
   }
 
+  function isPriceLikeText(text) {
+    if (!text) return false;
+    var value = String(text).replace(/\s+/g, ' ').trim();
+    if (value.length < 2 || value.length > 40) return false;
+    if (/sold|orders|review|rating|ship|free\s*ship|off\b|coupon|discount\s*%|wishlist|piece/i.test(value) && !/[$€£¥₦]|USD|EUR|GBP|NGN|CNY|US\s*\$/i.test(value)) return false;
+    if (!/\d/.test(value)) return false;
+    if (/[$€£¥₦]|US\s*\$|USD|EUR|GBP|NGN|CNY|RMB/i.test(value)) return true;
+    if (/\d+[.,]\d{2}\b/.test(value)) return true;
+    return /\d{1,3}(,\d{3})+(\.\d+)?/.test(value);
+  }
+
+  function findVisibleAliExpressPrice() {
+    var result = { price: '', currency: '', originalPrice: '' };
+    var selectors = [
+      'span.product-price-value', '.product-price-value', '.product-price-current',
+      '[class*="product-price-value"]', '[class*="price--current"]', '[class*="Price-current"]',
+      '[data-pl="product-price"]', '[class*="uniform-banner-box-price"]',
+      '[class*="price-default"]', '[class*="product-price"]', '[class*="Price"]'
+    ];
+    var i, element, parsed, text;
+    for (i = 0; i < selectors.length; i++) {
+      try {
+        element = document.querySelector(selectors[i]);
+        text = textOf(element);
+        if (!isPriceLikeText(text)) continue;
+        parsed = parsePriceText(text);
+        if (parsed.price) {
+          result.price = parsed.price;
+          if (parsed.currency) result.currency = parsed.currency;
+          break;
+        }
+      } catch (eSelector) {}
+    }
+
+    if (result.price) {
+      var oldElement = document.querySelector('.product-price-original, [class*="price--original"], [class*="price-original"], del, s');
+      var oldPrice = parsePriceText(textOf(oldElement));
+      if (oldPrice.price && oldPrice.price !== result.price) result.originalPrice = oldPrice.price;
+    }
+
+    var roots = [];
+    var heading = document.querySelector('h1[data-pl="product-title"], h1');
+    if (heading && heading.parentElement) {
+      roots.push(heading.parentElement);
+      if (heading.parentElement.parentElement) roots.push(heading.parentElement.parentElement);
+    }
+    roots.push(document.querySelector('[class*="product-main"], [class*="Product_Price"], [class*="pdp-info"], main') || document.body);
+    var candidates = [];
+    function collectPriceCandidates(root) {
+      if (!root || candidates.length >= 40) return;
+      var nodes = root.querySelectorAll('span, div, strong, b, em');
+      for (var ni = 0; ni < nodes.length && candidates.length < 40; ni++) {
+        var candidateText = textOf(nodes[ni]);
+        if (!isPriceLikeText(candidateText) || (nodes[ni].children && nodes[ni].children.length > 4)) continue;
+        var candidatePrice = parsePriceText(candidateText);
+        if (!candidatePrice.price) continue;
+        var score = 0;
+        if (/[$€£¥₦]|US\s*\$|USD|EUR|GBP|NGN/i.test(candidateText)) score += 3;
+        if (/\d+[.,]\d{2}/.test(candidateText)) score += 2;
+        if (candidateText.length <= 16) score++;
+        candidates.push({ price: candidatePrice.price, currency: candidatePrice.currency, score: score });
+      }
+    }
+    if (!result.price) {
+      for (i = 0; i < roots.length; i++) collectPriceCandidates(roots[i]);
+      candidates.sort(function (a, b) { return b.score - a.score; });
+      if (candidates.length) {
+        result.price = candidates[0].price;
+        result.currency = candidates[0].currency || result.currency;
+        if (candidates.length > 1 && candidates[1].price !== result.price) {
+          var firstAmount = parseFloat(candidates[0].price);
+          var secondAmount = parseFloat(candidates[1].price);
+          if (!isNaN(firstAmount) && !isNaN(secondAmount) && secondAmount > firstAmount) result.originalPrice = candidates[1].price;
+          else if (!isNaN(firstAmount) && !isNaN(secondAmount) && firstAmount > secondAmount) {
+            result.originalPrice = candidates[0].price;
+            result.price = candidates[1].price;
+          }
+        }
+      }
+    }
+
+    // Also recognize visible price ranges and preserve both values when possible.
+    var bodyNodes = document.querySelectorAll('span, div');
+    for (i = 0; i < Math.min(bodyNodes.length, 200); i++) {
+      text = textOf(bodyNodes[i]);
+      if (!text || text.length > 50) continue;
+      var range = text.match(/(US\s*\$|\$|€|£|¥|₦)\s*([\d,]+(?:\.\d+)?)\s*[-–]\s*(?:US\s*\$|\$|€|£|¥|₦)?\s*([\d,]+(?:\.\d+)?)/i);
+      if (range) {
+        if (!result.price) result.price = range[2].replace(/,/g, '');
+        if (!result.originalPrice && range[3].replace(/,/g, '') !== result.price) result.originalPrice = range[3].replace(/,/g, '');
+        if (!result.currency) result.currency = parsePriceText(range[1] + result.price).currency;
+        break;
+      }
+    }
+    return result;
+  }
+
+  function findAliExpressDescriptionAndSpecs(target) {
+    if (!target.description) {
+      var descSelectors = [
+        '[data-pl="product-description"]', '#product-description', '#product-description-root',
+        '[class*="product-description"]', '[class*="ProductDescription"]', '[class*="detail-desc"]',
+        '[class*="description--"]', '[id*="description"]'
+      ];
+      for (var di = 0; di < descSelectors.length; di++) {
+        var descriptionNode = document.querySelector(descSelectors[di]);
+        var descriptionText = textOf(descriptionNode);
+        if (descriptionText && descriptionText.length > 40 && !/^\s*description\s*$/i.test(descriptionText)) {
+          if (/related products|you may also like|top selling|customer reviews/i.test(descriptionText) && descriptionText.length < 80) continue;
+          target.description = descriptionText.slice(0, 4000);
+          break;
+        }
+      }
+    }
+
+    function addSpec(key, value) {
+      key = String(key || '').replace(/\s+/g, ' ').trim();
+      value = String(value || '').replace(/\s+/g, ' ').trim();
+      if (!key || !value || key.length > 60 || value.length > 300) return;
+      if (/^(sold|orders|rating|reviews|qty|quantity)$/i.test(key)) return;
+      if (!target.specifications[key]) target.specifications[key] = value;
+    }
+
+    var roots = document.querySelectorAll('[class*="product-prop"], [class*="ProductProp"], [class*="attribute"], [class*="specification"], [class*="props"], table, ul');
+    for (var ri = 0; ri < roots.length; ri++) {
+      var tableRows = roots[ri].querySelectorAll('tr');
+      for (var ti = 0; ti < tableRows.length; ti++) {
+        var cells = tableRows[ti].querySelectorAll('th, td');
+        if (cells.length >= 2) addSpec(textOf(cells[0]), textOf(cells[1]));
+      }
+      var items = roots[ri].querySelectorAll('li, div[class*="prop"], div[class*="attr"]');
+      for (var ii = 0; ii < items.length; ii++) {
+        var line = textOf(items[ii]);
+        if (!line || line.length > 220) continue;
+        var parts = line.split(/[:：]/);
+        if (parts.length >= 2) addSpec(parts[0], parts.slice(1).join(':'));
+      }
+    }
+
+    if (!target.description) {
+      var keys = Object.keys(target.specifications || {});
+      if (keys.length) {
+        var details = [];
+        for (var ki = 0; ki < Math.min(keys.length, 12); ki++) details.push(keys[ki] + ': ' + target.specifications[keys[ki]]);
+        target.description = details.join('. ').slice(0, 2000);
+      }
+    }
+  }
+
+  function tryAliExpressInPageData(target) {
+    function pickPriceFromModule(module) {
+      if (!module || typeof module !== 'object') return;
+      var amount = module.minAmount || module.formatedAmount || module.formattedPrice || module.salePriceString;
+      if (amount && typeof amount === 'object') {
+        if (!target.price && amount.value != null) target.price = String(amount.value);
+        if (!target.currency && amount.currency) target.currency = String(amount.currency);
+      } else if (amount != null && !target.price) {
+        var parsed = parsePriceText(String(amount));
+        target.price = parsed.price || String(amount);
+        if (parsed.currency && !target.currency) target.currency = parsed.currency;
+      }
+      if (module.maxAmount && module.maxAmount.value != null && !target.originalPrice) target.originalPrice = String(module.maxAmount.value);
+      if (module.originalPrice != null && !target.originalPrice) target.originalPrice = String(module.originalPrice.value != null ? module.originalPrice.value : module.originalPrice);
+    }
+
+    function walk(object, depth) {
+      if (!object || typeof object !== 'object' || depth > 6) return;
+      try {
+        if (object.priceModule) pickPriceFromModule(object.priceModule);
+        if (object.titleModule && object.titleModule.subject && !target.name) target.name = String(object.titleModule.subject);
+        if (object.imageModule && object.imageModule.imagePathList) {
+          for (var imageIndex = 0; imageIndex < object.imageModule.imagePathList.length; imageIndex++) pushImg(target.images, object.imageModule.imagePathList[imageIndex]);
+        }
+        if (object.descriptionModule && object.descriptionModule.description && !target.description) target.description = String(object.descriptionModule.description).slice(0, 4000);
+        if (object.skuModule && object.skuModule.productSKUPropertyList && !target.variants.length) {
+          var properties = object.skuModule.productSKUPropertyList;
+          var variants = [];
+          for (var propertyIndex = 0; propertyIndex < properties.length; propertyIndex++) {
+            var property = properties[propertyIndex];
+            var values = [];
+            var options = property.skuPropertyValues || property.values || [];
+            for (var optionIndex = 0; optionIndex < options.length; optionIndex++) {
+              var option = options[optionIndex];
+              addUnique(values, option && option.propertyValueDisplayName || option && option.name || option);
+            }
+            if (values.length) variants.push({ name: String(property.skuPropertyName || property.name || 'Option'), values: values.slice(0, 50) });
+          }
+          if (variants.length) target.variants = variants.slice(0, 20);
+        }
+        if (object.data && depth < 3) walk(object.data, depth + 1);
+        if (object.result && depth < 3) walk(object.result, depth + 1);
+        if (object.globalData && depth < 3) walk(object.globalData, depth + 1);
+      } catch (eWalk) {}
+    }
+
+    try { if (window.runParams) walk(window.runParams, 0); } catch (eRunParams) {}
+    try { if (window.__INIT_DATA__) walk(window.__INIT_DATA__, 0); } catch (eInitData) {}
+    try { if (window._init_data_) walk(window._init_data_, 0); } catch (eLegacyData) {}
+
+    if (!target.price) {
+      try {
+        var scripts = document.querySelectorAll('script');
+        for (var scriptIndex = 0; scriptIndex < Math.min(scripts.length, 100); scriptIndex++) {
+          var scriptText = scripts[scriptIndex].textContent || '';
+          if (scriptText.length < 50 || scriptText.length > 500000) continue;
+          if (scriptText.indexOf('priceModule') < 0 && scriptText.indexOf('minAmount') < 0) continue;
+          var match = scriptText.match(/"minAmount"\s*:\s*\{[^}]{0,120}"value"\s*:\s*"?(.*?)"?\s*[,}]/);
+          if (match && match[1] && /\d/.test(match[1])) {
+            var parsed = parsePriceText(match[1]);
+            target.price = parsed.price || match[1];
+            if (parsed.currency && !target.currency) target.currency = parsed.currency;
+            break;
+          }
+          match = scriptText.match(/"formatedAmount"\s*:\s*"(US \$[\d.]+|\$[\d.]+|[\d.]+)"/);
+          if (match && match[1]) {
+            var formatted = parsePriceText(match[1]);
+            target.price = formatted.price || match[1];
+            if (formatted.currency && !target.currency) target.currency = formatted.currency;
+            break;
+          }
+        }
+      } catch (eScripts) {}
+    }
+  }
+
   function asArray(value) { return value == null ? [] : (Array.isArray(value) ? value : [value]); }
   function addUnique(values, value) {
     var text = String(value == null ? '' : value).trim();
@@ -194,22 +419,13 @@ internal const val EXTRACT_JS = """(function () {
 
   // ---------- AliExpress page-visible enrichment ----------
   function extractAliExpress() {
+    // Keep the existing page-visible title path.
     if (!out.name) {
       var titleNode = document.querySelector('h1[data-pl="product-title"]') || document.querySelector('h1') || document.querySelector('[class*="title"] h1');
       if (titleNode) out.name = textOf(titleNode);
     }
-    if (!out.price) {
-      var currentPrice = document.querySelector('.product-price-current') || document.querySelector('[class*="price--current"]') || document.querySelector('[data-pl="product-price"]') || document.querySelector('[class*="Price"]');
-      var parsedPrice = parsePriceText(textOf(currentPrice));
-      if (parsedPrice.price) out.price = parsedPrice.price;
-      if (parsedPrice.currency && !out.currency) out.currency = parsedPrice.currency;
-    }
-    if (!out.originalPrice) {
-      var oldPrice = document.querySelector('.product-price-original') || document.querySelector('[class*="price--original"]') || document.querySelector('del');
-      var parsedOld = parsePriceText(textOf(oldPrice));
-      if (parsedOld.price) out.originalPrice = parsedOld.price;
-    }
 
+    // Keep the existing alicdn gallery scan.
     var allImages = document.querySelectorAll('img');
     for (var ai = 0; ai < allImages.length; ai++) {
       var image = allImages[ai];
@@ -223,23 +439,19 @@ internal const val EXTRACT_JS = """(function () {
       pushImg(out.images, absolute);
     }
 
-    if (!out.description) {
-      var descriptionNode = document.querySelector('[data-pl="product-description"]') || document.querySelector('#product-description') || document.querySelector('[class*="description"]');
-      var descriptionText = textOf(descriptionNode);
-      if (descriptionText.length > 20) out.description = descriptionText.slice(0, 4000);
+    // Prefer actual price text in the rendered page; then consult only page-local modules.
+    if (!out.price) {
+      var visiblePrice = findVisibleAliExpressPrice();
+      if (visiblePrice.price) out.price = visiblePrice.price;
+      if (visiblePrice.currency && !out.currency) out.currency = visiblePrice.currency;
+      if (visiblePrice.originalPrice && !out.originalPrice) out.originalPrice = visiblePrice.originalPrice;
     }
-    var specRows = document.querySelectorAll('ul li, table tr');
-    for (var sri = 0; sri < specRows.length; sri++) {
-      var rowText = textOf(specRows[sri]);
-      if (!rowText || rowText.length > 200) continue;
-      var pair = rowText.split(/[:：]/);
-      if (pair.length > 1) {
-        var specKey = pair[0].trim();
-        var specValue = pair.slice(1).join(':').trim();
-        if (specKey && specValue && specKey.length < 60 && !out.specifications[specKey]) out.specifications[specKey] = specValue;
-      }
-    }
+    try { tryAliExpressInPageData(out); } catch (ePageData) {}
 
+    // Read visible description/specification content; no rating or seller dependency.
+    try { findAliExpressDescriptionAndSpecs(out); } catch (eDescription) {}
+
+    // Preserve the existing visible color/size chips as a fallback for variants.
     var variantValues = {};
     function addAliVariant(group, value) {
       group = String(group || 'Option').trim().slice(0, 40) || 'Option';
@@ -264,13 +476,6 @@ internal const val EXTRACT_JS = """(function () {
     }
     if (variantGroups.length) out.variants = variantGroups.slice(0, 20);
 
-    try {
-      if (window.runParams && typeof window.runParams === 'object') {
-        var params = window.runParams;
-        var productData = (params.data && (params.data.productInfoComponent || params.data)) || params;
-        if (!out.name && productData.title) out.name = String(productData.title);
-      }
-    } catch (eRunParams) {}
     out.method = 'AliExpress page signals';
     out.productCandidate = true;
   }
