@@ -101,4 +101,43 @@ class ProductExtractorTest {
         assertEquals(listOf("https://cdn.example.com/a.jpg"), p.images)
         assertEquals(listOf("https://cdn.example.com/demo.mp4"), p.videos)
     }
+
+    @Test fun extractsAliExpressLikeProductFixture() {
+        val fixture = """{"productCandidate":true,"method":"AliExpress page signals","name":"Wireless Earbuds","description":"Bluetooth earbuds with charging case","price":"12.50","currency":"USD","images":["https://ae01.alicdn.com/kf/earbuds-front.jpg","https://ae01.alicdn.com/kf/earbuds-side.jpg"],"variants":[{"name":"Color","values":["Black","White"]},{"name":"Size","values":["Standard"]}]}"""
+        val product = ProductExtractor.extract("https://www.aliexpress.com/item/1005001234567890.html", "", fixture)!!
+
+        assertEquals("Wireless Earbuds", product.name)
+        assertEquals("12.50", product.price)
+        assertEquals("USD", product.currency)
+        assertEquals(2, product.images.size)
+        assertEquals("Bluetooth earbuds with charging case", product.description)
+        assertEquals(listOf("Black", "White"), product.variants[0].getJSONArray("values").let { array -> (0 until array.length()).map { array.getString(it) } })
+        assertEquals("Size", product.variants[1].optString("name"))
+    }
+
+    @Test fun extractsAlibabaLikeProductFixture() {
+        val fixture = """{"productCandidate":true,"method":"Alibaba detailData","name":"Cotton T-Shirt","price":"4.20","originalPrice":"6.00","currency":"USD","images":["https://sc04.alicdn.com/kf/shirt-front.jpg"],"description":"Cotton crew-neck shirt","specifications":{"Material":"Cotton","Sleeve":"Short sleeve"},"variants":[{"name":"Size","values":["S","M","L"]}]}"""
+        val product = ProductExtractor.extract("https://www.alibaba.com/product-detail/cotton-shirt_123456.html", "", fixture)!!
+
+        assertEquals("Cotton T-Shirt", product.name)
+        assertEquals("4.20", product.price)
+        assertEquals("USD", product.currency)
+        assertEquals(listOf("https://sc04.alicdn.com/kf/shirt-front.jpg"), product.images)
+        assertEquals("Cotton", product.specifications["Material"])
+        assertEquals("Short sleeve", product.specifications["Sleeve"])
+        assertEquals("Size", product.variants.single().optString("name"))
+    }
+
+    @Test fun nullAndUndefinedImagePathSegmentsAreDropped() {
+        val product = ProductExtractor.extract(
+            "https://shop.example.com/item/123",
+            "Product",
+            """{"name":"Product","images":["https://example.com/null","https://example.com/undefined","https://example.com/images/real.jpg"]}"""
+        )!!
+        assertEquals(listOf("https://example.com/images/real.jpg"), product.images)
+    }
+
+    @Test fun rejectsEmptyProductData() {
+        assertNull(ProductExtractor.extract("https://shop.example.com/item/123", "", "{}"))
+    }
 }
