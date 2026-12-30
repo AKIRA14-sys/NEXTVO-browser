@@ -232,7 +232,11 @@ internal const val EXTRACT_JS = """(function () {
               var option = options[optionIndex];
               addUnique(values, option && option.propertyValueDisplayName || option && option.name || option);
             }
-            if (values.length) variants.push({ name: String(property.skuPropertyName || property.name || 'Option'), values: values.slice(0, 50) });
+            if (values.length) {
+              var propertyName = String(property.skuPropertyName || property.name || 'Option');
+              variants.push({ name: propertyName, values: values.slice(0, 50) });
+              if (!/color|colour|size|style|variant|sku/i.test(propertyName) && !target.specifications[propertyName]) target.specifications[propertyName] = values.join(', ').slice(0, 300);
+            }
           }
           if (variants.length) target.variants = variants.slice(0, 20);
         }
@@ -349,6 +353,22 @@ internal const val EXTRACT_JS = """(function () {
       var priceNode = document.querySelector('[itemprop="price"],meta[property="product:price:amount"]');
       if (priceNode) out.price = priceNode.content || priceNode.getAttribute('content') || textOf(priceNode) || '';
     }
+    if (!out.price) {
+      var visiblePrices = document.querySelectorAll('[class*="price" i], [data-testid*="price" i]');
+      for (var vpi = 0; vpi < Math.min(visiblePrices.length, 80); vpi++) {
+        var visiblePriceNode = visiblePrices[vpi];
+        var style = window.getComputedStyle ? window.getComputedStyle(visiblePriceNode) : null;
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+        var visiblePriceText = textOf(visiblePriceNode);
+        if (!isPriceLikeText(visiblePriceText)) continue;
+        var parsedVisiblePrice = parsePriceText(visiblePriceText);
+        if (parsedVisiblePrice.price) {
+          out.price = parsedVisiblePrice.price;
+          if (!out.currency && parsedVisiblePrice.currency) out.currency = parsedVisiblePrice.currency;
+          break;
+        }
+      }
+    }
     if (!out.currency) {
       var currencyNode = document.querySelector('[itemprop="priceCurrency"]');
       if (currencyNode) out.currency = currencyNode.content || textOf(currencyNode) || '';
@@ -406,6 +426,37 @@ internal const val EXTRACT_JS = """(function () {
         var key = textOf(cells[0]);
         var value = textOf(cells[1]);
         if (key && value && key.length < 100 && !out.specifications[key]) out.specifications[key] = value;
+      }
+    }
+    var definitionTerms = document.querySelectorAll('dt');
+    for (var di = 0; di < definitionTerms.length; di++) {
+      var term = textOf(definitionTerms[di]);
+      var definition = definitionTerms[di].nextElementSibling;
+      if (term && definition && String(definition.tagName).toLowerCase() === 'dd') {
+        var detailValue = textOf(definition);
+        if (detailValue && !out.specifications[term]) out.specifications[term] = detailValue;
+      }
+    }
+    var specHeadings = document.querySelectorAll('h2,h3,h4,[role="heading"]');
+    for (var hi = 0; hi < specHeadings.length; hi++) {
+      if (!/specifications?|parameters?|product details|details/i.test(textOf(specHeadings[hi]))) continue;
+      var sectionRoot = specHeadings[hi].parentElement;
+      if (!sectionRoot) continue;
+      var sectionRows = sectionRoot.querySelectorAll('tr');
+      for (var sr = 0; sr < sectionRows.length; sr++) {
+        var sectionCells = sectionRows[sr].querySelectorAll('th,td');
+        if (sectionCells.length >= 2) {
+          var sectionKey = textOf(sectionCells[0]), sectionValue = textOf(sectionCells[1]);
+          if (sectionKey && sectionValue && !out.specifications[sectionKey]) out.specifications[sectionKey] = sectionValue;
+        }
+      }
+      var sectionItems = sectionRoot.querySelectorAll('li');
+      for (var sl = 0; sl < sectionItems.length; sl++) {
+        var sectionParts = textOf(sectionItems[sl]).split(/[:：]/);
+        if (sectionParts.length >= 2) {
+          var listKey = sectionParts[0].trim(), listValue = sectionParts.slice(1).join(':').trim();
+          if (listKey && listValue && !out.specifications[listKey]) out.specifications[listKey] = listValue;
+        }
       }
     }
   } catch (eDetails) {}
