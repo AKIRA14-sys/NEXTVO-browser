@@ -303,17 +303,20 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                         TextButton(onClick={val t=BrowserTabState(nextTabId++,"https://www.google.com");tabs.add(t);selectTab(t)}){Text("+ TAB",color=Mint)}
                         TextButton(onClick={activeTab.view?.reload()}){Text("RELOAD",color=Mint)}
                         TextButton(onClick={lifecycleScopeSafe(context){db.bookmarks().insert(BookmarkEntity(UUID.randomUUID().toString(),activeTab.title.ifBlank{activeTab.url},activeTab.url));message="Bookmark saved on this device."}}){Text("BOOKMARK",color=Mint)}
-                        Button(onClick={extractCurrent(activeTab)}, colors=ButtonDefaults.buttonColors(containerColor=Mint), contentPadding=PaddingValues(horizontal=12.dp)){Text("Extract",color=Ink)}
                     }
                     key(activeTab.id,webGeneration) {
                         AndroidView(factory={ c-> activeTab.view ?: WebView(c).apply {
                             settings.javaScriptEnabled=true
                             settings.domStorageEnabled=true
-                            settings.javaScriptCanOpenWindowsAutomatically=false
+                            settings.databaseEnabled=true
+                            settings.loadsImagesAutomatically=true
+                            settings.javaScriptCanOpenWindowsAutomatically=true
                             settings.setSupportMultipleWindows(true)
                             settings.allowFileAccess=false
                             settings.allowContentAccess=false
-                            settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.mixedContentMode=WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             fun syncTabHistory(view:WebView){activeTab.canGoBack=view.canGoBack();activeTab.canGoForward=view.canGoForward();activeTab.title=view.title.orEmpty()}
                             webViewClient=object:WebViewClient(){
                                 override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest):Boolean = when(val d=NavigationPolicy.classify(request.url.toString())){
@@ -327,6 +330,7 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                                 }
                                 override fun onPageStarted(v:WebView,u:String?,favicon:android.graphics.Bitmap?){if(extractRequestTabId==activeTab.id)cancelExtraction();activeTab.isLoading=true;activeTab.progress=5;activeTab.pendingAppLink=null;activeTab.restoringAfterFailure=false;syncTabHistory(v)}
                                 override fun onPageFinished(v:WebView,u:String?){
+                                    v.isFocusable=true;v.isFocusableInTouchMode=true;v.isClickable=true;v.requestFocus()
                                     activeTab.isLoading=false;activeTab.progress=100
                                     val committed=u?.let{NavigationPolicy.classify(it) as? NavigationDecision.Web}?.url
                                     if(committed!=null){activeTab.url=committed;activeTab.pendingUrl="";if(activeTab.id==selectedTabId)url=committed;lifecycleScopeSafe(context){db.visits().add(VisitEntity(title=v.title.orEmpty(),url=committed))}}
@@ -382,10 +386,17 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
 
                                     val transportWebView=WebView(view.context).apply{
                                         settings.javaScriptEnabled=true
-                                        settings.domStorageEnabled=false
+                                        settings.domStorageEnabled=true
+                                        settings.databaseEnabled=true
+                                        settings.loadsImagesAutomatically=true
+                                        settings.javaScriptCanOpenWindowsAutomatically=true
+                                        settings.setSupportMultipleWindows(true)
+                                        settings.userAgentString=view.settings.userAgentString
                                         settings.allowFileAccess=false
                                         settings.allowContentAccess=false
-                                        settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        settings.mixedContentMode=WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this,true)
                                         webViewClient=object:WebViewClient(){
                                             override fun shouldOverrideUrlLoading(v:WebView,request:WebResourceRequest):Boolean{
                                                 handlePopupUrl(v,request.url?.toString().orEmpty())
@@ -416,10 +427,14 @@ private fun safeIntentWebFallback(raw: String): String? = runCatching {
                             if(!restored)loadUrl(activeTab.pendingUrl.ifBlank{activeTab.url})
                         }},update={it.onResume();it.resumeTimers();activeTab.view=it},modifier=Modifier.weight(1f),onRelease={v->runCatching{v.onPause();v.pauseTimers()}})
                     }
-                    Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp),horizontalArrangement=Arrangement.SpaceEvenly){
+                    Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
                         TextButton(enabled=activeTab.canGoBack,onClick={activeTab.view?.goBack()}){Text("Back",color=Muted)}
                         TextButton(enabled=activeTab.canGoForward,onClick={activeTab.view?.goForward()}){Text("Forward",color=Muted)}
-                        TextButton(onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,activeTab.url),"Share page"))}){Text("Share",color=Muted)}
+                        TextButton(onClick={activeTab.view?.reload()}){Text("Refresh",color=Muted)}
+                        TextButton(onClick={tabPicker=true}){Text("Tabs ${tabs.size}",color=Muted)}
+                    }
+                    Button(onClick={extractCurrent(activeTab)},modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=6.dp).heightIn(min=54.dp),shape=RoundedCornerShape(16.dp),colors=ButtonDefaults.buttonColors(containerColor=Mint),enabled=!activeTab.isLoading){
+                        Text(if(extractStatus.isNotBlank())extractStatus else "Extract this page",color=Ink,fontSize=17.sp,fontWeight=FontWeight.Bold)
                     }
                 }
                 "Home" -> LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp)) {
@@ -568,10 +583,12 @@ private fun ProductReview(
     val reviewContext = LocalContext.current
     val galleryUrls = remember(initial.id) { (listOf(initial.imageUrl) + runCatching { org.json.JSONArray(initial.galleryImagesJson) }.getOrNull()?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()).filter(String::isNotBlank).distinct().take(16) }
     val imageChecks = remember(initial.id) { mutableStateMapOf<String, Boolean>() }
+    val selectedImages = remember(initial.id) { mutableStateMapOf<String, Boolean>() }
+    val selectedImageCount = galleryUrls.count { selectedImages[it] != false }
     val imageChecksPending = galleryUrls.any { it !in imageChecks }
     val checkedProduct = editedProduct.copy(
-        imageUrl = galleryUrls.firstOrNull { imageChecks[it] == true }.orEmpty(),
-        galleryImagesJson = org.json.JSONArray(galleryUrls.filter { imageChecks[it] == true }).toString()
+        imageUrl = galleryUrls.firstOrNull { selectedImages[it] != false && imageChecks[it] == true }.orEmpty(),
+        galleryImagesJson = org.json.JSONArray(galleryUrls.filter { selectedImages[it] != false && imageChecks[it] == true }).toString()
     )
     val missing = buildList {
         if (initial.price.isBlank()) add("price")
@@ -607,8 +624,9 @@ private fun ProductReview(
                 EditField("Features (comma-separated)", featuresText) { featuresText=it }
                 EditField("Specifications (one Name: value per line)", specificationsText, singleLine=false) { specificationsText=it }
                 EditField("Variants JSON", variantsText, singleLine=false) { variantsText=it }
-                Text("Product image gallery · links are checked before save or sharing",color=Muted,fontSize=11.sp)
-                galleryUrls.forEach { media -> ProductImagePreview(media) { isUsable -> imageChecks[media]=isUsable } }
+                Text("Select the images to include · tap a preview to enlarge",color=Muted,fontSize=11.sp)
+                Text("Use ${selectedImageCount} images",color=Mint,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+                galleryUrls.forEach { media -> ProductImagePreview(media,selectedImages[media] != false,{selectedImages[media]=it}) { isUsable -> imageChecks[media]=isUsable } }
                 if(imageChecksPending)Text("Checking public image links… Save, copy and send become available when checks finish.",color=Muted,fontSize=11.sp)
                 else if(galleryUrls.isNotEmpty()&&imageChecks.values.none{it})Text("No image link could be verified. Broken or unresolved images will be excluded from the draft.",color=Color(0xFFFFC56B),fontSize=12.sp)
                 else if(imageChecks.values.any{!it})Text("${imageChecks.values.count{!it}} broken or unresolved image link(s) will be excluded from the saved product and Admin draft.",color=Color(0xFFFFC56B),fontSize=12.sp)
@@ -670,19 +688,22 @@ private fun ProductReview(
         )
     }
 }
-@Composable private fun ProductImagePreview(url:String,onResult:(Boolean)->Unit){
+@Composable private fun ProductImagePreview(url:String,selected:Boolean,onSelected:(Boolean)->Unit,onResult:(Boolean)->Unit){
     var result by remember(url){mutableStateOf<com.nextvo.browser.extraction.PublicImageResult?>(null)}
+    var previewOpen by remember(url){mutableStateOf(false)}
     val latestResult by rememberUpdatedState(onResult)
     LaunchedEffect(url){val loaded=PublicImageProbe.load(url);result=loaded;latestResult(loaded.error==null)}
-    Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(10.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+    Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(10.dp)).padding(8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
         val bitmap=result?.bitmap
-        if(bitmap!=null) androidx.compose.foundation.Image(bitmap.asImageBitmap(),contentDescription="Product image preview",modifier=Modifier.size(76.dp),contentScale=ContentScale.Crop)
-        else Box(Modifier.size(76.dp).background(Ink,RoundedCornerShape(8.dp)),contentAlignment=Alignment.Center){if(result==null)CircularProgressIndicator(color=Mint,modifier=Modifier.size(22.dp),strokeWidth=2.dp)else Text("NO PREVIEW",color=Muted,fontSize=8.sp)}
+        if(bitmap!=null) androidx.compose.foundation.Image(bitmap.asImageBitmap(),contentDescription="Tap to enlarge product image",modifier=Modifier.size(76.dp).clickable{previewOpen=true},contentScale=ContentScale.Crop)
+        else Box(Modifier.size(76.dp).background(Ink,RoundedCornerShape(8.dp)).clickable(enabled=result==null){},contentAlignment=Alignment.Center){if(result==null)CircularProgressIndicator(color=Mint,modifier=Modifier.size(22.dp),strokeWidth=2.dp)else Text("NO PREVIEW",color=Muted,fontSize=8.sp)}
         Column(Modifier.weight(1f)){
             Text(url,color=Muted,fontSize=9.sp,maxLines=2)
             Text(when{result==null->"Checking link…";result?.error==null->"Verified image · preview loaded";else->result?.error.orEmpty()},color=if(result?.error==null&&result!=null)Mint else Color(0xFFFFC56B),fontSize=10.sp,maxLines=2)
         }
+        Checkbox(checked=selected,onCheckedChange=onSelected,colors=CheckboxDefaults.colors(checkedColor=Mint,checkmarkColor=Ink))
     }
+    if(previewOpen&&bitmap!=null)AlertDialog(onDismissRequest={previewOpen=false},containerColor=Panel,title={Text("Product image")},text={androidx.compose.foundation.Image(bitmap.asImageBitmap(),contentDescription="Full product image",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit)},confirmButton={TextButton(onClick={previewOpen=false}){Text("CLOSE",color=Mint)}})
 }
 @Composable private fun EditField(label:String,value:String,modifier:Modifier=Modifier,singleLine:Boolean=true,onChange:(String)->Unit){Column(modifier){Text(label,color=Muted,fontSize=11.sp);TextField(value,onChange,modifier=Modifier.fillMaxWidth(),singleLine=singleLine,colors=TextFieldDefaults.colors(focusedContainerColor=Ink,unfocusedContainerColor=Ink,focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedIndicatorColor=Mint,unfocusedIndicatorColor=Muted))}}
 @Composable private fun androidx.compose.foundation.layout.RowScope.Metric(label:String,value:String){Column(Modifier.weight(1f).background(Panel,RoundedCornerShape(14.dp)).padding(15.dp)){Text(value,color=Mint,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(label,color=Muted,fontSize=12.sp)}}
